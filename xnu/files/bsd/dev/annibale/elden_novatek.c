@@ -346,6 +346,18 @@ struct contact { bool down; uint32_t x, y; };
 static struct contact contacts[NT_SLOTS];
 static uint32_t seen_touches;
 static bool flip_x, flip_y;
+static uint32_t dbg_frames;
+
+/* DIAG: dump raw report bytes so we can see what the chip actually returns */
+static void
+dbg_dump(const char *tag, const uint8_t *p, uint32_t sum)
+{
+	printf("elden-touch: %s sum=%02x head:", tag, (uint8_t)sum);
+	for (uint32_t i = 0; i < 12; i++) { printf(" %02x", p[i]); }
+	printf(" | rec0:");
+	for (uint32_t i = 48; i < 54; i++) { printf(" %02x", p[i]); }
+	printf("\n");
+}
 
 static void
 decode_and_post(const uint8_t *report)
@@ -354,6 +366,11 @@ decode_and_post(const uint8_t *report)
 	for (uint32_t i = 0; i < CHECKSUM_BYTES; i++) {
 		sum += report[i];
 	}
+	/* DIAG: print the first frames and then every 250th, regardless of checksum */
+	if ((dbg_frames < 6) || (dbg_frames % 250 == 0)) {
+		dbg_dump("frame", report, sum);
+	}
+	dbg_frames++;
 	if ((uint8_t)sum != 0) {
 		cached_page = 0xffffffffu;
 		return;
