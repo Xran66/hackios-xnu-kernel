@@ -283,13 +283,17 @@ static bool
 bitbang_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 {
 	gpio_set(PIN_CS, false);
+	sleep_us(2);
 	for (uint32_t i = 0; i < length; i++) {
 		uint8_t out = tx ? tx[i] : 0, in = 0;
 		for (int bit = 7; bit >= 0; bit--) {
 			gpio_set(bitbang_out, (out >> bit) & 1);
+			sleep_us(2);                    /* MOSI setup before the clock edge */
 			gpio_set(PIN_CLK, true);
+			sleep_us(2);                    /* let the chip put MISO out */
 			in = (uint8_t)(in << 1 | gpio_get(bitbang_in));
 			gpio_set(PIN_CLK, false);
+			sleep_us(2);                    /* hold time */
 		}
 		if (rx) {
 			rx[i] = in;
@@ -414,23 +418,28 @@ decode_and_post(const uint8_t *report)
 	}
 }
 
+#define FIRMWARE_INFO   (EVENT_ADDRESS + 0x78)   /* 0x130978 */
+
 static bool
 nt_probe(void)
 {
-	/* The vendor firmware is already running. A valid report has a zero checksum;
-	 * a bare all-zero/all-FF read means the chip is not answering. */
-	uint8_t report[REPORT_BYTES];
+	/* Read the firmware-info block and check the constants the vendor driver
+	 * uses: info[0]+info[1]==255, product==0x6097, info[12]==0xf1. A GPIO
+	 * bit-bang line that is actually floating/cross-talking can't produce
+	 * these, unlike the too-loose "non-blank report" test. */
+	uint8_t info[38];
 	for (unsigned tries = 0; tries < 5; tries++) {
-		if (!read_registers(EVENT_ADDRESS, report, sizeof(report))) {
+		memset(info, 0, sizeof(info));
+		if (!read_registers(FIRMWARE_INFO, info, sizeof(info))) {
 			cached_page = 0xffffffffu;
 			sleep_ms(20);
 			continue;
 		}
-		bool blank = true;
-		for (uint32_t i = 0; i < CHECKSUM_BYTES; i++) {
-			if (report[i] != 0 && report[i] != 0xff) { blank = false; break; }
-		}
-		if (!blank) {
+		printf("elden-touch: probe info[0..15]:");
+		for (uint32_t i = 0; i < 16; i++) { printf(" %02x", info[i]); }
+		printf(" | [34,35]=%02x%02x [12]=%02x\n", info[34], info[35], info[12]);
+		uint32_t product = (uint32_t)info[34] | ((uint32_t)info[35] << 8);
+		if ((uint8_t)(info[0] + info[1]) == 255 && product == 0x6097 && info[12] == 0xf1) {
 			return true;
 		}
 		cached_page = 0xffffffffu;
