@@ -14,9 +14,12 @@
  * and reads the HID touch report. No 254 KiB firmware upload (that needs GSI
  * DMA); a 108-byte report is fine over the SE's polled FIFO.
  *
- * Register layout: Linux drivers/input/touchscreen/novatek_nt36xxx*, the
- * phone's device tree (novatek,nt36536-ts) and EldenNovatekTouch/ in the
- * unixnu-elden tree (protocol measured on this very panel).
+ * Verified against the phone's own nvt_36xxx.ko (TWRP, kernel 6.6.139):
+ *   panel nt36523n (CSOT 3k, 165Hz), PID 0x6097, fw_ver 0x1a, fw 0x3e000 bytes
+ *   chip_ver_trim 0x1fb104, swrst_sif 0x1fb43e, EVENT_ADDRESS 0x130900
+ *   SPI qup1_se4 @0xa90000, mode 0, 10 MHz, irq GPIO 162 (Linux IRQ 748)
+ * These match EldenNovatekTouch/ in the unixnu-elden tree, from which the
+ * report layout (108 bytes, 10 x 6-byte records) is taken.
  */
 #include <kern/clock.h>
 #include <kern/sched_prim.h>
@@ -51,7 +54,9 @@ static vm_offset_t tlmm, gcc, se;
 #define GPIO_IO(n)              (tlmm + 0x1000UL * (n) + 4)
 #define PULL_NONE               0
 
-/* elden qup1_se4 pins: data 48/49, clk 50, cs 51, IRQ 162. */
+/* elden qup1_se4 pins: data 48/49, clk 50, cs 51. IRQ: the vendor kernel
+ * reports novatek,irq-gpio=748 (GPIO 162 + TLMM 0x200-space offset as the
+ * DT encodes it); the physical TLMM line that drives the interrupt is 162. */
 #define PIN_MISO                48u
 #define PIN_MOSI                49u
 #define PIN_CLK                 50u
@@ -117,6 +122,9 @@ static vm_offset_t tlmm, gcc, se;
 
 static uint8_t  spi_tx[8 + 128], spi_rx[8 + 128];
 static uint32_t fifo_depth;
+static uint32_t bitbang_in = PIN_MISO, bitbang_out = PIN_MOSI;
+/* selected at init: GENI engine if its FIFO works, else GPIO bit-banging */
+static bool (*spi_transfer)(const uint8_t *tx, uint8_t *rx, uint32_t length);
 
 /* ---- GPIO --------------------------------------------------------------------------------------- */
 static void
@@ -230,7 +238,7 @@ geni_spi_init(uint32_t hz)
 
 
 static bool
-spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
+geni_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 {
 	uint32_t sent = 0, received = 0;
 	uint32_t pad[(8 + 128) / 4];
@@ -257,6 +265,37 @@ spi_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
 		}
 	}
 	wr(GENI_M_IRQ_CLEAR, 0xffffffff);
+	return true;
+}
+
+/* ---- GPIO bit-bang SPI (for when the SE4 FIFO is disabled / GSI-only) ----------------------------- */
+static void
+bitbang_init(void)
+{
+	gpio_set(PIN_CS, true);
+	wr(GPIO_CFG(PIN_CS), PULL_NONE | (0 << 2) | (2 << 6) | (1u << 9));   /* output, 6mA */
+	wr(GPIO_CFG(PIN_CLK), PULL_NONE | (0 << 2) | (2 << 6) | (1u << 9));  /* output, 6mA */
+	wr(GPIO_CFG(bitbang_out), PULL_NONE | (0 << 2) | (2 << 6) | (1u << 9));
+	wr(GPIO_CFG(bitbang_in), PULL_NONE | (0 << 2) | (1 << 6));           /* input, 4mA */
+}
+
+static bool
+bitbang_transfer(const uint8_t *tx, uint8_t *rx, uint32_t length)
+{
+	gpio_set(PIN_CS, false);
+	for (uint32_t i = 0; i < length; i++) {
+		uint8_t out = tx ? tx[i] : 0, in = 0;
+		for (int bit = 7; bit >= 0; bit--) {
+			gpio_set(bitbang_out, (out >> bit) & 1);
+			gpio_set(PIN_CLK, true);
+			in = (uint8_t)(in << 1 | gpio_get(bitbang_in));
+			gpio_set(PIN_CLK, false);
+		}
+		if (rx) {
+			rx[i] = in;
+		}
+	}
+	gpio_set(PIN_CS, true);
 	return true;
 }
 
@@ -436,17 +475,31 @@ elden_novatek_init(void)
 		return;
 	}
 
-	/* Pins: MISO/MOSI/CLK/CS on qup1_se4 function, no pull, 4 mA; IRQ is an input. */
-	gpio_configure(PIN_MISO, PIN_FUNCTION_SPI, PULL_NONE, 4, false);
-	gpio_configure(PIN_MOSI, PIN_FUNCTION_SPI, PULL_NONE, 4, true);
-	gpio_configure(PIN_CLK,  PIN_FUNCTION_SPI, PULL_NONE, 4, true);
-	gpio_configure(PIN_CS,   PIN_FUNCTION_SPI, PULL_NONE, 4, true);
-	gpio_configure(PIN_INT,  0, PULL_NONE, 4, false);
+	gpio_configure(PIN_INT, 0, PULL_NONE, 4, false);
 
+	/* Try the serial engine first; elden's SE4 is often GSI-only (FIFO disabled),
+	 * in which case drive the four pins by hand instead. */
 	err = geni_spi_init(9600000);
 	if (err) {
-		printf("elden-touch: SPI: %s\n", err);
-		return;
+		printf("elden-touch: SPI: %s; driving the pins by hand\n", err);
+		for (int attempt = 0; attempt < 2; attempt++) {
+			bitbang_in = attempt == 0 ? PIN_MISO : PIN_MOSI;
+			bitbang_out = attempt == 0 ? PIN_MOSI : PIN_MISO;
+			bitbang_init();
+			spi_transfer = bitbang_transfer;
+			cached_page = 0xffffffffu;
+			if (nt_probe()) {
+				printf("elden-touch: NT36536 answers on GPIO bit-bang (data in on gpio%u)\n", bitbang_in);
+				break;
+			}
+		}
+	} else {
+		gpio_configure(PIN_MISO, PIN_FUNCTION_SPI, PULL_NONE, 4, false);
+		gpio_configure(PIN_MOSI, PIN_FUNCTION_SPI, PULL_NONE, 4, true);
+		gpio_configure(PIN_CLK,  PIN_FUNCTION_SPI, PULL_NONE, 4, true);
+		gpio_configure(PIN_CS,   PIN_FUNCTION_SPI, PULL_NONE, 4, true);
+		spi_transfer = geni_transfer;
+		printf("elden-touch: SPI on the serial engine\n");
 	}
 
 	if (kernel_thread_start(novatek_thread, NULL, &thread) == KERN_SUCCESS) {
