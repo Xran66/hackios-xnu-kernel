@@ -427,6 +427,7 @@ annibale_input_init(void)
 	}
 	annibale_virtio_input_init();
 	annibale_goodix_init();
+	elden_novatek_init();
 	annibale_ufs_init();
 	annibale_net_init();
 	annibale_bt_probe_init();
