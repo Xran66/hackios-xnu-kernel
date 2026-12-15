@@ -1,0 +1,90 @@
+name: Build HakiOS XNU kernel (elden / Y700 Gen 4)
+
+# Builds the XNU 12377 kernel with the annibale/elden HakiOS drivers on macOS.
+# The kernel is position-independent Mach-O, loaded by xnuloader from the HKUB
+# container in boot_a. Output: mach.development.bcm2837 (uploaded as kernel.bin).
+on:
+  workflow_dispatch:
+  push:
+    branches: ["k90-port"]
+    paths:
+      - 'xnu/**'
+      - 'xnu26/**'
+      - 'xnu-deps/**'
+      - 'wifi/**'
+      - 'tools/mk-ath12k.sh'
+      - '.github/workflows/elden-kernel.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: elden-xnu-kernel
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install host build tools
+        run: |
+          brew install llvm lld unifdef dtc
+          echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+          echo "XCODE=$(xcodebuild -version | head -1)"
+          echo "IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-version)"
+          test -d "$(xcrun --sdk iphoneos --show-sdk-path)" || { echo "no iPhoneOS SDK"; exit 1; }
+
+      # Apple xnu-12377.121.6 source + the HakiOS patches in xnu26/patches and xnu/files.
+      - name: Fetch upstream XNU and apply HakiOS tree
+        run: xnu26/apply.sh
+
+      # Open-source deps + a usable iPhoneOS SDK (symlinks to Xcode + usr/local headers).
+      - name: Dependencies stage 1
+        run: xnu26/deps-macos.sh --stage1
+
+      # Export kernel headers, then build libfirehose_kernel.a / libpthread_kext.a against them.
+      - name: Export kernel headers
+        run: xnu26/build-macos.sh exporthdrs installhdrs
+      - name: Dependencies stage 2
+        run: xnu26/deps-macos.sh --stage2
+
+      # Wi-Fi (ath12k) is optional: build-macos.sh links it in only when the object exists.
+      # Kept out of the first bring-up build to shorten CI; re-enable for Wi-Fi work.
+      # - name: Build ath12k object
+      #   run: bash tools/mk-ath12k.sh
+
+      - name: Build kernel
+        env:
+          JOBS: '4'
+        run: xnu26/build-macos.sh
+
+      - name: Collect kernel
+        run: |
+          set -euo pipefail
+          K=$(find xnu-src/xnu-12377.121.6/BUILD/obj -name 'mach.development.bcm2837' -type f | head -n 1)
+          test -n "$K" || { echo "kernel not produced"; exit 1; }
+          cp "$K" kernel.bin
+          ls -lh kernel.bin
+          shasum -a 256 kernel.bin | tee kernel.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elden-xnu-kernel-${{ github.run_id }}
+          path: |
+            kernel.bin
+            kernel.sha256
+          retention-days: 30
