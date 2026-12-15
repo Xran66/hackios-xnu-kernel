@@ -42,11 +42,14 @@ jobs:
 
       - name: Install host build tools
         run: |
-          brew install llvm lld unifdef dtc make
+          brew install llvm lld unifdef dtc make coreutils
           # XNU's makefiles need GNU make, not macOS's BSD make. build.sh uses ${MAKE:-gmake}.
           GNUMAKE=$(brew --prefix make)/bin/gmake
           "$GNUMAKE" --version | head -1
           echo "MAKE=$GNUMAKE" >> "$GITHUB_ENV"
+          # mk-ath12k.sh and the makefiles call nproc; macOS has no nproc.
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "nproc=$(nproc)"
           echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
           echo "XCODE=$(xcodebuild -version | head -1)"
           echo "IPHONEOS_SDK=$(xcrun --sdk iphoneos --show-sdk-version)"
@@ -62,6 +65,8 @@ jobs:
 
       # Export kernel headers, then build libfirehose_kernel.a / libpthread_kext.a against them.
       - name: Export kernel headers
+        env:
+          NO_WIFI: '1'
         run: xnu26/build-macos.sh exporthdrs installhdrs
       - name: Dependencies stage 2
         run: xnu26/deps-macos.sh --stage2
@@ -74,6 +79,7 @@ jobs:
       - name: Build kernel
         env:
           JOBS: '4'
+          NO_WIFI: '1'          # skip ath12k (large FreeBSD src.txz download); Wi-Fi not in first bring-up
         run: xnu26/build-macos.sh
 
       - name: Collect kernel
