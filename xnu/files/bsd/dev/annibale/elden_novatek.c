@@ -372,6 +372,9 @@ decode_and_post(const uint8_t *report)
 		}
 		uint32_t slot = id - 1;
 		present[slot] = true;
+		if (seen_touches < 20) {
+			printf("elden-touch: finger %u at %u,%u (state %u)\n", slot, x, y, state);
+		}
 		uint32_t nx = (uint32_t)(uint64_t)x * 65535 / NT_MAX_X;
 		uint32_t ny = (uint32_t)(uint64_t)y * 65535 / NT_MAX_Y;
 		if (flip_x) { nx = 65535 - nx; }
@@ -430,10 +433,8 @@ novatek_thread(__unused void *parameter, __unused wait_result_t result)
 	flip_x = (flip & 1) != 0;
 	flip_y = (flip & 2) != 0;
 
-	if (!nt_probe()) {
-		printf("elden-touch: no Novatek NT36536 answer at SE4\n");
-		return;
-	}
+	/* init() already probed the chip on the selected bus; don't probe again here
+	 * (another driver may have touched the pins between init and this thread). */
 	printf("elden-touch: NT36536 up, polling every %u us\n", poll_us);
 
 	for (;;) {
