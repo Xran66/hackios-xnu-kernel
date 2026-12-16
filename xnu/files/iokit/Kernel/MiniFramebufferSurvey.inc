@@ -80,6 +80,8 @@
 #define SV_SMMU_SMR_BASE        0x0800u
 #define SV_SMMU_S2CR_BASE       0x0C00u
 #define SV_SMMU_CBAR_BASE       0x1000u
+#define SV_SMMU_IDR1            0x0024u
+#define SV_SMMU_CBA2R_BASE      0x1800u
 #define SV_SMMU_GROUP           2u
 #define SV_SMMU_BANK            2u
 #define SV_SMMU_CB2_BASE        0x1f000u    /* from CBAR2 */
@@ -354,6 +356,7 @@ sv_smmu_ld(const uint8_t * base, uint32_t off)
 static void
 sv_smmu_deep_read(void)
 {
+	uint32_t pages = 0, bank_off = 0;
 	/* global space, read-only: confirm routing once more */
 	IOMemoryDescriptor * gd = IOMemoryDescriptor::withPhysicalAddress(
 	    (IOPhysicalAddress) SV_SMMU_PHYS, 0x2000u, kIODirectionIn);
@@ -365,12 +368,17 @@ sv_smmu_deep_read(void)
 		uint32_t cbar2 = sv_smmu_ld(gv, SV_SMMU_CBAR_BASE + 4u * SV_SMMU_BANK);
 		IOLog("MiniIOMobileFramebuffer: smmu-deep global SMR2 %08x S2CR2 %08x CBAR2 %08x\n",
 		    smr2, s2cr2, cbar2);
+		uint32_t idr1 = sv_smmu_ld(gv, SV_SMMU_IDR1);
+		pages = 1u << (((idr1 >> 28) & 7u) + 1u);
+		bank_off = (pages + SV_SMMU_BANK) * 4096u;
+		IOLog("MiniIOMobileFramebuffer: smmu-deep idr1 %08x pages %u bank_off %08x\n", idr1, pages, bank_off);
 	}
 	if (gm) { gm->release(); }
 	if (gd) { gd->release(); }
 
-	/* context bank 2 page, read-only */
-	uint64_t cbpa = SV_SMMU_PHYS + (uint64_t) SV_SMMU_CB2_BASE;
+	/* context bank 2 page: physical offset is (pages + bank) * 4096, not the CBAR2 encoded value */
+	if (bank_off == 0) { bank_off = SV_SMMU_CB2_BASE; }
+	uint64_t cbpa = SV_SMMU_PHYS + (uint64_t) bank_off;
 	IOMemoryDescriptor * bd = IOMemoryDescriptor::withPhysicalAddress(
 	    (IOPhysicalAddress) cbpa, 0x1000u, kIODirectionIn);
 	IOMemoryMap * bm = bd ? bd->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapInhibitCache) : NULL;
@@ -436,7 +444,11 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 	survey.dispcc = ml_io_map(SV_DISPCC_PHYS, 0x10000);
 	survey.gcc = ml_io_map(SV_GCC_PHYS, 0x1000);
 	survey.smmu = ml_io_map(SV_SMMU_PHYS, 0x2000);    /* global space only (SMR/S2CR/CBAR) */
-	sv_smmu_deep_read();
+	uint32_t deep = 0;
+
+	if (PE_parse_boot_argn("fb_smmu_deep", &deep, sizeof(deep)) && deep != 0) {
+		sv_smmu_deep_read();
+	}
 	if (survey.mdp == 0) {
 		IOLog("MiniIOMobileFramebuffer: survey: cannot map the MDP; no survey\n");
 		return;
