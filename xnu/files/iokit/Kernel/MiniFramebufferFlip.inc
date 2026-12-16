@@ -65,6 +65,11 @@ static uint32_t gFBIdleProbeIntf;
 #define FLIP_CTL_INTF_ACTIVE    0x0f4
 #define FLIP_CTL_FETCH_ACTIVE   0x0fc
 #define FLIP_CTL_FLUSH_CTL      (1u << 17)
+/* SM8750 DPU 12.0 CTL_FLUSH: from UniXNU EldenDpuCphyProbe.h computePixelLatch. The layer
+ * mixers and the DSC encoders sit between the pipes and the DSI; without their flush bits the
+ * panel keeps decoding the old (boot splash) pixels even though the pipes refetched. */
+#define FLIP_CTL_FLUSH_DSC      (1u << 22)
+#define FLIP_LM_FLUSH_BITS      0x3c0u    /* LM0 bit6, LM1 bit7, LM2 bit8, LM3 bit9 */
 #define FLIP_CTL_LAYER_ACTIVE   0x130u
 #define FLIP_CTL_PIPE_ACTIVE    0x12cu
 #define FLIP_CTL_DSC_ACTIVE     0x0e8u
@@ -449,6 +454,26 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 		}
 	}
 	flip.flush |= FLIP_CTL_FLUSH_CTL;
+	/* Add the layer-mixer and DSC flush bits that the active topology needs. Without these the
+	 * DSC/LM stages never latch a new frame: the panel (which decodes DSC) stays on the splash
+	 * even though VIG0/VIG1 were flushed and the framebuffer holds the drawn frame. */
+	{
+		uint32_t ctl = FLIP_CTL(flip.ctl);
+		uint32_t layer_act = flip_rd(ctl + FLIP_CTL_LAYER_ACTIVE);
+		uint32_t dsc_act = flip_rd(ctl + FLIP_CTL_DSC_ACTIVE);
+		static const uint8_t lm_flush[8] = { 6u, 7u, 8u, 9u, 10u, 20u, 21u, 27u };
+
+		for (unsigned lm = 0; lm < 8; lm++) {
+			if ((layer_act & (1u << lm)) != 0) {
+				flip.flush |= 1u << lm_flush[lm];
+			}
+		}
+		if (dsc_act != 0) {
+			flip.flush |= FLIP_CTL_FLUSH_DSC;
+		}
+		IOLog("MiniIOMobileFramebuffer: flip: ctl%u layer_act %08x dsc_act %08x -> flush %08x\n",
+		    flip.ctl, layer_act, dsc_act, flip.flush);
+	}
 	flip.pa[0] = fb;
 	flip.pa[1] = b;
 	/* A is mapped write-combine too: the boot framebuffer's physical address is not a virtual
