@@ -522,6 +522,21 @@ IOMobileFramebuffer::start(IOService * provider)
 		thread_deallocate(thread);
 	}
 	fBase = (uint8_t *) vinfo.v_baseaddr;
+	/* Does a write through this address land where the display reads? A read-back tells a wrong
+	 * mapping (the loader ran identity-mapped, this kernel does not) from a right one. */
+	{
+		uint32_t probe = *(volatile uint32_t *) (void *) fBase;
+
+		*(volatile uint32_t *) (void *) fBase = 0x5a5a1234;
+		__builtin_arm_dsb(0xf);
+		uint32_t back = *(volatile uint32_t *) (void *) fBase;
+
+		*(volatile uint32_t *) (void *) fBase = probe;
+		__builtin_arm_dsb(0xf);
+		IOLog("MiniIOMobileFramebuffer: fb %#llx (pa %#llx) %ux%u row %u: wrote 5a5a1234, read %08x (%s)\n",
+		    (uint64_t) vinfo.v_baseaddr, vinfo.v_physaddr, vinfo.v_width, vinfo.v_height, vinfo.v_rowbytes,
+		    back, back == 0x5a5a1234 ? "the same memory" : "NOT the same memory");
+	}
 	fPanelWidth = vinfo.v_width;
 	fPanelHeight = vinfo.v_height;
 	fRowBytes = vinfo.v_rowbytes;

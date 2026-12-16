@@ -429,7 +429,10 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 	flip.flush |= FLIP_CTL_FLUSH_CTL;
 	flip.pa[0] = fb;
 	flip.pa[1] = b;
-	flip.va[0] = (gDpuScale != 0 && slot_bytes > bytes) ? (uint8_t *) ml_io_map_wcomb((vm_offset_t) fb, slot_bytes) : fbBase;
+	/* A is mapped write-combine too: the boot framebuffer's physical address is not a virtual
+	 * one this kernel may write through (the loader ran identity-mapped; XNU does not), and a
+	 * write through the wrong mapping leaves the display reading the frame from before. */
+	flip.va[0] = (uint8_t *) ml_io_map_wcomb((vm_offset_t) fb, slot_bytes);
 	if (flip.va[0] == NULL) {
 		flip.va[0] = fbBase;
 		slot_bytes = bytes;
@@ -522,18 +525,19 @@ flip_present(uint32_t swap)
 		return;
 	}
 	/* The rows drawn are in this processor's cache, not in the memory the display reads: clean
-	 * them out before the pipes are pointed at them, or the panel shows the frame before. */
+	 * them out before the pipes are pointed at them, or the panel shows the frame before. The
+	 * kernel's flush_dcache takes a virtual address (the one the rows were written through). */
 	{
 		uint32_t y0 = flip.band0 == INT32_MAX ? 0 : (uint32_t) flip.band0;
 		uint32_t y1 = flip.band1 == INT32_MIN ? flip.rows : (uint32_t) flip.band1;
+		uint32_t stride = flip.rows != 0 ? flip.bytes / flip.rows : 0;
 
 		if (y1 > flip.rows) {
 			y1 = flip.rows;
 		}
-		if (y1 > y0) {
-			uint64_t at = flip.pa[0] + (uint64_t) y0 * flip.bytes / flip.rows;
-
-			flush_dcache(at, (unsigned)(flip.pa[0] + (uint64_t) y1 * flip.bytes / flip.rows - at), 0);
+		if (y1 > y0 && stride != 0 && flip.va[0] != NULL) {
+			flush_dcache((vm_offset_t) (uintptr_t) (flip.va[0] + (size_t) y0 * stride),
+			    (unsigned) ((size_t) (y1 - y0) * stride), 0);
 		}
 	}
 	if (flip.single_buffer) {
