@@ -630,7 +630,7 @@ IOMobileFramebuffer::start(IOService * provider)
 		IOLog("MiniIOMobileFramebuffer: display bandwidth votes: MM0 %u, SH0 %u, MC0 %u\n",
 		    mm0 ? 1u : 0u, sh0 ? 1u : 0u, mc0 ? 1u : 0u);
 	}
-	survey_start(fBase, fRowBytes, fPanelHeight);
+	survey_start(fBase, fRowBytes, fPanelHeight, (uint64_t) vinfo.v_physaddr);
 	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
 	if (gFBScale != 0 && gFBScale != kFBDefaultScale) {

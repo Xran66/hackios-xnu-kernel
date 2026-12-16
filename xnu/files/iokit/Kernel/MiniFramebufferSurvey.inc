@@ -101,6 +101,8 @@ static struct {
 	vm_offset_t dispcc;
 	vm_offset_t gcc;
 	vm_offset_t smmu;
+	uint64_t        fbPhys;
+	IOMemoryMap *  solidMap;   /* uncached physical view for fb_solid */
 	thread_call_t call;
 	uint64_t began;                 /* when the survey started */
 	uint64_t slot;                  /* which line this is */
@@ -262,18 +264,12 @@ sv_slot(void)
 		/* fb_solid=<bgra>: fill the whole frame with a colour, to see whether the panel shows it */
 		uint32_t solid = 0;
 
-		if (PE_parse_boot_argn("fb_solid", &solid, sizeof(solid)) && solid != 0 && survey.fb != NULL) {
-			uint32_t * row = (uint32_t *) (void *) survey.fb;
+		if (PE_parse_boot_argn("fb_solid", &solid, sizeof(solid)) && solid != 0 && survey.solidMap != NULL) {
+			uint32_t * p = (uint32_t *) survey.solidMap->getVirtualAddress();
+			size_t n = (size_t) (survey.fb_row_bytes * survey.fb_rows) / 4;
 
-			for (uint32_t y = 0; y < survey.fb_rows; y++) {
-				uint32_t * p = (uint32_t *) (void *) ((uint8_t *) survey.fb + (size_t) y * survey.fb_row_bytes);
-
-				for (uint32_t x = 0; x < survey.fb_row_bytes / 4; x++) {
-					p[x] = solid;
-				}
-			}
-			(void) row;
-			fb_clean_to_poc(survey.fb, (size_t) survey.fb_rows * survey.fb_row_bytes);
+			for (size_t i = 0; i < n; i++) { p[i] = solid; }
+			__builtin_arm_dsb(0xf);
 		}
 	}
 	IOLog("MiniIOMobileFramebuffer: survey %llu fb sum %08x (%s) | fd400000 %08x %08x\n",
@@ -425,7 +421,7 @@ sv_smmu_deep_read(void)
 }
 
 static void
-survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
+survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows, uint64_t fbPhys)
 {
 	uint32_t on = 1, ms = SURVEY_DEFAULT_MS;
 
@@ -453,7 +449,16 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 		IOLog("MiniIOMobileFramebuffer: survey: cannot map the MDP; no survey\n");
 		return;
 	}
+	survey.fbPhys = fbPhys;
 	survey.alt = ml_io_map(0xfd400000ULL, 0x8000);
+	/* persistent UNCACHED mapping of the physical framebuffer: what physpaint used to make red show */
+	{
+		IOMemoryDescriptor * sd = IOMemoryDescriptor::withPhysicalAddress(
+		    (IOPhysicalAddress) survey.fbPhys,
+		    (IOByteCount) (survey.fb_row_bytes * survey.fb_rows), kIODirectionInOut);
+		survey.solidMap = sd ? sd->map(kIOMapAnywhere | kIOMapInhibitCache) : NULL;
+		IOLog("MiniIOMobileFramebuffer: survey solidMap %p\n", survey.solidMap);
+	}
 	survey.ms = ms;
 	survey.began = mach_absolute_time();
 	survey.slot = 0;
