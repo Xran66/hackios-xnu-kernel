@@ -531,7 +531,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	 * Map the boot framebuffer's PHYSICAL address write-combine; that is the memory the DPU scans.
 	 */
 	fBase = (uint8_t *) ml_io_map_wcomb((vm_offset_t) vinfo.v_physaddr,
-	    (vm_size_t) (vinfo.v_rowBytes * vinfo.v_height));
+	    (vm_size_t) (vinfo.v_rowbytes * vinfo.v_height));
 	if (fBase == NULL) {
 		fBase = (uint8_t *) vinfo.v_baseaddr;   /* last resort, but the display will stay dark */
 		IOLog("MiniIOMobileFramebuffer: could not map the physical framebuffer\n");
