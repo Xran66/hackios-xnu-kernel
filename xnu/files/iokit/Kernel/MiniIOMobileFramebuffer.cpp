@@ -36,6 +36,7 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 #include "MiniDrivers.h"
 #include "MiniIOSurface.h"
 #include "MiniFramebufferScale.h"
+#include <sys/annibale_rpmh.h>
 #include "MiniFramebufferSwap.h"
 #include "MiniFramebufferIsland.h"
 
@@ -541,6 +542,21 @@ IOMobileFramebuffer::start(IOService * provider)
 	fPanelHeight = vinfo.v_height;
 	fRowBytes = vinfo.v_rowbytes;
 	flip_start(vinfo.v_physaddr, fBase, fRowBytes * fPanelHeight, fPanelHeight);
+	/*
+	 * The display's own bandwidth votes. The loader ran on the firmware's votes; once the kernel
+	 * owns the machine nothing holds them, and a scanout without bandwidth stops (a black panel
+	 * with the frame in memory). MM0/SH0/MC0 are shared with the camera, so they are never
+	 * unvoted: the level asked for is the one the camera path uses when it does vote.
+	 */
+	{
+		uint64_t bw = 2100ULL * 1000000ULL;
+		bool mm0 = annibale_rpmh_bcm_vote("MM0", bw, 0);
+		bool sh0 = annibale_rpmh_bcm_vote("SH0", bw, 0);
+		bool mc0 = annibale_rpmh_bcm_vote("MC0", bw, 0);
+
+		IOLog("MiniIOMobileFramebuffer: display bandwidth votes: MM0 %u, SH0 %u, MC0 %u\n",
+		    mm0 ? 1u : 0u, sh0 ? 1u : 0u, mc0 ? 1u : 0u);
+	}
 	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
 	if (gFBScale != 0 && gFBScale != kFBDefaultScale) {
