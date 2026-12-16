@@ -1,0 +1,40 @@
+name: Build elden xnuloader (loader.efi)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [elden-main]
+    paths:
+      - 'xnuloader/**'
+      - '.github/workflows/elden-loader.yml'
+
+jobs:
+  loader:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang and lld
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          clang --version | head -1
+          which lld-link
+      - name: Build loader.efi
+        run: |
+          cd xnuloader
+          BUILD_ID=$(git rev-parse HEAD) bash build.sh
+      - name: Collect artifact
+        run: |
+          ls -la xnuloader/loader.efi
+          mkdir -p out-loader
+          cp xnuloader/loader.efi out-loader/loader.efi
+          python3 - <<'PY'
+          d = open('out-loader/loader.efi', 'rb').read()
+          print('size', len(d))
+          for kw in (b'elden', b'rdimage', b'rdfile', b'resident image at pa', b'platform'):
+              print(kw.decode(), '->', d.find(kw))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elden-loader-${{ github.run_id }}
+          path: out-loader/loader.efi
