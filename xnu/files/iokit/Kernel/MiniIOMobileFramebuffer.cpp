@@ -36,7 +36,6 @@ extern struct vc_info vinfo;            /* the boot framebuffer, as the text con
 #include "MiniDrivers.h"
 #include "MiniIOSurface.h"
 #include "MiniFramebufferScale.h"
-#include <sys/annibale_rpmh.h>
 #include "MiniFramebufferSwap.h"
 #include "MiniFramebufferIsland.h"
 
@@ -55,6 +54,7 @@ micros(uint64_t absolute)
 extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
 extern "C" int cpu_number(void);
 extern "C" void annibale_touch_display_power(bool on);  /* bsd/dev/annibale/annibale_goodix.c */
+extern "C" bool annibale_rpmh_bcm_vote(const char * name, uint64_t bw_bytes_per_sec, uint32_t raw_vote);
 extern "C" uint32_t annibale_frames_shown;        /* (bsd/sys/annibale_input.h) */
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
