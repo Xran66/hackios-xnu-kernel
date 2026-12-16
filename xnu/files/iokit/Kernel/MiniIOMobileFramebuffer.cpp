@@ -539,6 +539,30 @@ IOMobileFramebuffer::start(IOService * provider)
 		IOLog("MiniIOMobileFramebuffer: framebuffer mapped from physical %#llx -> %p "
 		    "(text-console base was %#llx)\n", (uint64_t) vinfo.v_physaddr, fBase,
 		    (uint64_t) vinfo.v_baseaddr);
+		/* Authoritative test: map the physical framebuffer with IOMemoryDescriptor (the same way
+		 * the display/loader sees it) and paint a solid colour. If oem screenshot now shows the
+		 * colour, the ml_io_map* aliases were the problem; if it still shows black, the DPU path
+		 * beyond the framebuffer is broken. Boot-arg fb_physpaint=<bgra> (default off). */
+		uint32_t paint = 0;
+
+		if (PE_parse_boot_argn("fb_physpaint", &paint, sizeof(paint)) && paint != 0) {
+			IOMemoryDescriptor * pd = IOMemoryDescriptor::withPhysicalAddress(
+			    (IOPhysicalAddress) vinfo.v_physaddr, (IOByteCount) (vinfo.v_rowbytes * vinfo.v_height),
+			    kIODirectionInOut);
+			IOMemoryMap * pm = pd ? pd->map(kIOMapAnywhere | kIOMapInhibitCache) : NULL;
+
+			IOLog("MiniIOMobileFramebuffer: physpaint desc %p map %p\n", pd, pm);
+			if (pm && pm->getVirtualAddress() != 0) {
+				uint32_t * words = (uint32_t *) pm->getVirtualAddress();
+				size_t n = (size_t) (vinfo.v_rowbytes * vinfo.v_height) / 4;
+
+				for (size_t i = 0; i < n; i++) { words[i] = paint; }
+				IOLog("MiniIOMobileFramebuffer: physpaint %08x wrote %zu words via %p\n",
+				    paint, n, pm->getVirtualAddress());
+			}
+			if (pm) { pm->release(); }
+			if (pd) { pd->release(); }
+		}
 	}
 	/* Does a write through this address land where the display reads? A read-back tells a wrong
 	 * mapping (the loader ran identity-mapped, this kernel does not) from a right one. */
