@@ -53,6 +53,8 @@ micros(uint64_t absolute)
 extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
 extern "C" int cpu_number(void);
 extern "C" void annibale_touch_display_power(bool on);  /* bsd/dev/annibale/annibale_goodix.c */
+extern "C" void clean_dcache(vm_offset_t phys, vm_offset_t end);  /* osfmk/arm64/pmap */
+extern "C" void flush_dcache(vm_offset_t phys, vm_offset_t end);
 extern "C" uint32_t annibale_frames_shown;        /* (bsd/sys/annibale_input.h) */
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
@@ -842,6 +844,15 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	showLayers(swap, surfaces, set, report, &layers, &recorded, &cleared_black, source_tl ? &row_timing : NULL);
 	source_end = source_tl ? mach_absolute_time() : 0;
 	drew_panel = flip.ready ? flip.drew : (layers != 0 || cleared_black);
+	/*
+	 * The rows just drawn are in this processor's cache, not in the memory the display reads:
+	 * clean the whole frame out before anything is pointed at it. Without this the panel keeps
+	 * showing the frame from before (the boot splash), however much the framebuffer holds.
+	 */
+	if (layers != 0 || cleared_black) {
+		clean_dcache((vm_offset_t) (uintptr_t) fBase,
+		    (vm_offset_t) (uintptr_t) (fBase + (size_t) fPanelHeight * fRowBytes));
+	}
 	flip_present(swap_id);
 	drawn = mach_absolute_time();
 	/*
