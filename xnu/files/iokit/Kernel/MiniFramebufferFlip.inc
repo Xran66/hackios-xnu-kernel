@@ -384,7 +384,7 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 	 * B is A, the frame is drawn where the pipes read it. Tearing instead of a black panel. */
 	if (b + slot_bytes > FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE) {
 		b = fb;
-		single_buffer = 1;
+		flip.single_buffer = true;
 	}
 	/* the pipes that read A, or B where a kernel before this one left them */
 	for (unsigned p = 0; p < FLIP_PIPES; p++) {
