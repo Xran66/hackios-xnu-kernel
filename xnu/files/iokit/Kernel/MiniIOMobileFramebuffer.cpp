@@ -263,7 +263,8 @@ class IOMobileFramebuffer : public IOService
 
 public:
 	IOLock *        fLock;
-	uint8_t *       fBase;                  /* where frames are drawn: the boot framebuffer, or the buffer off screen (fb_flip) */
+	uint8_t *       fBase;                     /* where frames are drawn: the boot framebuffer, or the buffer off screen (fb_flip) */
+	IOMemoryMap *   fBootMap;
 	uint32_t        fPanelWidth, fPanelHeight, fRowBytes;
 	uint32_t        fWidth, fHeight;        /* the display as user space sees it */
 	MiniIOSurface * fDefaultSurface;
@@ -530,12 +531,28 @@ IOMobileFramebuffer::start(IOService * provider)
 	 * through the physical address the display reads (0xfc800000 was all zero even after dc cvac).
 	 * Map the boot framebuffer's PHYSICAL address write-combine; that is the memory the DPU scans.
 	 */
-	fBase = (uint8_t *) ml_io_map_wcomb((vm_offset_t) vinfo.v_physaddr,
-	    (vm_size_t) (vinfo.v_rowbytes * vinfo.v_height));
-	if (fBase == NULL) {
-		fBase = (uint8_t *) vinfo.v_baseaddr;   /* last resort, but the display will stay dark */
-		IOLog("MiniIOMobileFramebuffer: could not map the physical framebuffer\n");
+	/* Use the provider's device-memory mapping, exactly as UniXNU's NativeLegacyDisplay does.
+	 * ml_io_map_wcomb returned a virtual alias whose writes never reached the physical
+	 * framebuffer the DPU scans. mapDeviceMemoryWithIndex gives a mapping whose physical address
+	 * we verify against the boot framebuffer. */
+	fBootMap = provider->mapDeviceMemoryWithIndex(0, kIOMapWriteCombineCache);
+	if (fBootMap == NULL) {
+		fBootMap = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
+	}
+	if (fBootMap != NULL && fBootMap->getVirtualAddress() != 0 &&
+	    fBootMap->getPhysicalAddress() == (IOPhysicalAddress) vinfo.v_physaddr) {
+		fBase = (uint8_t *) fBootMap->getVirtualAddress();
+		IOLog("MiniIOMobileFramebuffer: framebuffer via mapDeviceMemoryWithIndex: pa %#llx -> %p len %llu\n",
+		    (uint64_t) fBootMap->getPhysicalAddress(), fBase, (uint64_t) fBootMap->getLength());
 	} else {
+		IOLog("MiniIOMobileFramebuffer: mapDeviceMemoryWithIndex unusable (map %p pa %#llx want %#llx); "
+		    "fallback ml_io_map_wcomb\n", fBootMap,
+		    fBootMap ? (uint64_t) fBootMap->getPhysicalAddress() : 0, (uint64_t) vinfo.v_physaddr);
+		fBase = (uint8_t *) ml_io_map_wcomb((vm_offset_t) vinfo.v_physaddr,
+		    (vm_size_t) (vinfo.v_rowbytes * vinfo.v_height));
+		if (fBase == NULL) { fBase = (uint8_t *) vinfo.v_baseaddr; }
+	}
+	if (fBase != NULL) {
 		IOLog("MiniIOMobileFramebuffer: framebuffer mapped from physical %#llx -> %p "
 		    "(text-console base was %#llx)\n", (uint64_t) vinfo.v_physaddr, fBase,
 		    (uint64_t) vinfo.v_baseaddr);
