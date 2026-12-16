@@ -227,11 +227,47 @@ sv_run(thread_call_param_t, thread_call_param_t)
 	sv_slot();
 }
 
+/*
+ * The panel's DSI wants video mode alone. A controller left with CMD_MODE_EN as well (the
+ * firmware's own use, a DCS read) keeps the video path from latching: the panel is black with the
+ * frame in memory. bit1 = VIDEO_MODE_EN, bit2 = CMD_MODE_EN (as EldenDpuCphyProbe.h derives them:
+ * video-only is (ctrl & ~0x4) | 0x3).
+ */
+static void
+sv_dsi_video_only(void)
+{
+	static const struct {
+		vm_offset_t base;
+		const char *name;
+	} dsi[] = { { SV_DSI0_PHYS, "dsi0" }, { SV_DSI1_PHYS, "dsi1" } };
+
+	for (unsigned i = 0; i < sizeof(dsi) / sizeof(dsi[0]); i++) {
+		vm_offset_t map = ml_io_map(dsi[i].base, 0x1000);
+
+		if (map == 0) {
+			continue;
+		}
+		uint32_t before = sv_rd(map, SV_DSI_CTRL);
+
+		if ((before & 0x4u) != 0) {
+			uint32_t after = (before & ~0x4u) | 0x3u;
+
+			*(volatile uint32_t *) (map + SV_DSI_CTRL) = after;
+			__builtin_arm_dsb(0xf);
+			IOLog("MiniIOMobileFramebuffer: %s ctrl %08x -> %08x (video mode alone; CMD_MODE_EN was on)\n",
+			    dsi[i].name, before, sv_rd(map, SV_DSI_CTRL));
+		} else {
+			IOLog("MiniIOMobileFramebuffer: %s ctrl %08x (already video mode alone)\n", dsi[i].name, before);
+		}
+	}
+}
+
 static void
 survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 {
 	uint32_t on = 1, ms = SURVEY_DEFAULT_MS;
 
+	sv_dsi_video_only();    /* (not a survey: the panel does not work without it) */
 	if (PE_parse_boot_argn("fb_survey", &on, sizeof(on)) && on == 0) {
 		return;
 	}
