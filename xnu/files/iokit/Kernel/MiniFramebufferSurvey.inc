@@ -1,0 +1,272 @@
+/*
+ * The display survey: what the panel's path is doing, sampled every SLOT_MS for the first
+ * SURVEY_MS after the framebuffer starts. One line a slot, whatever the boot-args: the point is
+ * to see the slot in which the panel goes dark, and which of the registers changed in it.
+ *
+ * Nothing here writes a register: every access is a read through a mapping this file makes.
+ * Boot-arg fb_survey=0 turns it off; fb_survey_ms changes how long it runs.
+ */
+#define SURVEY_SLOT_MS          250u
+#define SURVEY_DEFAULT_MS       20000u
+
+/* MDP/CTL: from the DPU's own base, as MiniFramebufferFlip.inc has them. */
+#define SV_CTL0                 0x15000u
+#define SV_CTL_LAYER0           0x00u
+#define SV_CTL_LAYER1           0x04u
+#define SV_CTL_TOP              0x14u
+#define SV_CTL_FLUSH            0x18u
+#define SV_CTL_START            0x1cu
+#define SV_CTL_DSC_ACTIVE       0x0e8u
+#define SV_CTL_INTF_ACTIVE      0x0f4u
+#define SV_CTL_FETCH_ACTIVE     0x0fcu
+#define SV_CTL_PIPE_ACTIVE      0x12cu
+#define SV_CTL_LAYER_ACTIVE     0x130u
+#define SV_CTL_INTF_MASTER      0x134u
+
+#define SV_VIG0                 0x4000u
+#define SV_VIG1                 0x6000u
+#define SV_SSPP_SRC_SIZE        0x00u
+#define SV_SSPP_SRC_XY          0x08u
+#define SV_SSPP_OUT_SIZE        0x0cu
+#define SV_SSPP_SRC0_ADDR       0x14u
+#define SV_SSPP_YSTRIDE0        0x24u
+#define SV_SSPP_SRC_FORMAT      0x30u
+#define SV_SSPP_OP_MODE         0x38u
+
+#define SV_LM0                  0x44000u
+#define SV_LM1                  0x45000u
+
+#define SV_INTF1                0x34000u
+#define SV_INTF2                0x35000u
+#define SV_INTF_TIMING_ENGINE   0x00u
+#define SV_INTF_FRAME_COUNT     0xacu
+#define SV_INTF_LINE_COUNT      0xb0u
+#define SV_INTF_STATUS          0x26cu
+#define SV_INTF_TEAR_COUNT      0x298u
+
+/* DSI0 (6G): as MiniFramebufferDCS.inc has them. */
+#define SV_DSI0_PHYS            0x0ae94000UL
+#define SV_DSI1_PHYS            0x0ae96000UL
+#define SV_DSI_CTRL             0x004u
+#define SV_DSI_STATUS           0x008u
+#define SV_DSI_FIFO_STATUS      0x00cu
+#define SV_DSI_LANE_STATUS      0x0a8u
+#define SV_DSI_CLK_CTRL         0x11cu
+#define SV_DSI_TIMEOUT_STATUS   0x0c0u
+#define SV_DSI_ACK_ERR_STATUS   0x068u
+#define SV_DSI_INT_CTRL         0x110u
+#define SV_DSI_VIDEO_MODE_CTRL  0x010u
+#define SV_DSI_CPHY_MODE_CTRL   0x2d8u
+
+/* DISPCC: the register clocks the display path needs on. */
+#define SV_DISPCC_PHYS          0x0af00000UL
+#define SV_DISPCC_GDSCR         0x9000u
+#define SV_DISPCC_AHB_CBCR      0x80b0u
+#define SV_DISPCC_MDP_CBCR      0x8010u
+#define SV_DISPCC_AHB1_CBCR     0xa028u
+#define SV_DISPCC_VSYNC_CBCR    0x8030u
+
+/* The GCC branch the display's AHB comes from. */
+#define SV_GCC_PHYS             0x00127000UL
+#define SV_GCC_DISP_AHB_CBCR    0x27004u
+
+#define SV_MDSS_PHYS            0x0ae00000UL
+#define SV_MDP_PHYS             0x0ae01000UL
+
+static struct {
+	vm_offset_t mdss;               /* MDSS top (hw version) */
+	vm_offset_t mdp;                /* MDP/DPU registers */
+	vm_offset_t dsi0;
+	vm_offset_t dsi1;
+	vm_offset_t dispcc;
+	vm_offset_t gcc;
+	thread_call_t call;
+	uint64_t began;                 /* when the survey started */
+	uint64_t slot;                  /* which line this is */
+	uint32_t ms;                    /* how long it runs */
+	uint32_t frame_first;           /* INTF1 frame count at the start */
+	uint32_t line_first;            /* INTF1 line count at the start */
+	uint32_t fb_sum_first;          /* the framebuffer's checksum at the start */
+	const uint8_t * fb;             /* what the frames are drawn into */
+	vm_offset_t     alt;            /* the loader's second splash buffer, if any */
+	uint32_t fb_row_bytes, fb_rows;
+	bool ready;
+} survey;
+
+static inline uint32_t
+sv_rd(vm_offset_t base, uint32_t off)
+{
+	return *(volatile uint32_t *) (base + off);
+}
+
+/* A cheap sum of the framebuffer as the display sees it: every 64th word of every 64th row. */
+static uint32_t
+sv_fb_sum(const uint8_t * base, uint32_t row_bytes, uint32_t rows)
+{
+	uint32_t sum = 0;
+
+	if (base == NULL || row_bytes == 0 || rows == 0) {
+		return 0;
+	}
+	for (uint32_t y = 0; y < rows; y += 64) {
+		const uint32_t * row = (const uint32_t *) (base + (size_t) y * row_bytes);
+
+		for (uint32_t x = 0; x < row_bytes / 4; x += 64) {
+			sum = sum * 31u + row[x];
+		}
+	}
+	return sum;
+}
+
+static void sv_run(thread_call_param_t, thread_call_param_t);
+
+static void
+sv_slot(void)
+{
+	uint64_t now = mach_absolute_time();
+	uint64_t ms;
+
+	absolutetime_to_nanoseconds(now - survey.began, &ms);
+	ms /= NSEC_PER_MSEC;
+	if (ms >= survey.ms) {
+		IOLog("MiniIOMobileFramebuffer: survey: %llu slots over %llu ms, done\n",
+		    (unsigned long long) survey.slot, (unsigned long long) ms);
+		return;
+	}
+	survey.slot++;
+
+	uint32_t ctl_top = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_TOP);
+	uint32_t ctl_intf = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_INTF_ACTIVE);
+	uint32_t ctl_fetch = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_FETCH_ACTIVE);
+	uint32_t ctl_layer_act = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_LAYER_ACTIVE);
+	uint32_t ctl_pipe_act = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_PIPE_ACTIVE);
+	uint32_t ctl_dsc_act = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_DSC_ACTIVE);
+	uint32_t ctl_layer0 = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_LAYER0);
+	uint32_t ctl_flush = sv_rd(survey.mdp, SV_CTL0 + SV_CTL_FLUSH);
+
+	uint32_t v0_addr = sv_rd(survey.mdp, SV_VIG0 + SV_SSPP_SRC0_ADDR);
+	uint32_t v1_addr = sv_rd(survey.mdp, SV_VIG1 + SV_SSPP_SRC0_ADDR);
+	uint32_t v0_size = sv_rd(survey.mdp, SV_VIG0 + SV_SSPP_SRC_SIZE);
+	uint32_t v0_stride = sv_rd(survey.mdp, SV_VIG0 + SV_SSPP_YSTRIDE0);
+	uint32_t v0_fmt = sv_rd(survey.mdp, SV_VIG0 + SV_SSPP_SRC_FORMAT);
+	uint32_t v0_op = sv_rd(survey.mdp, SV_VIG0 + SV_SSPP_OP_MODE);
+
+	uint32_t lm0 = sv_rd(survey.mdp, SV_LM0);
+	uint32_t lm1 = sv_rd(survey.mdp, SV_LM1);
+
+	uint32_t f1_en = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_TIMING_ENGINE);
+	uint32_t f1_frames = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_FRAME_COUNT);
+	uint32_t f1_line = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_LINE_COUNT);
+	uint32_t f1_status = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_STATUS);
+	uint32_t f1_tear = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_TEAR_COUNT);
+	uint32_t f2_en = sv_rd(survey.mdp, SV_INTF2 + SV_INTF_TIMING_ENGINE);
+	uint32_t f2_frames = sv_rd(survey.mdp, SV_INTF2 + SV_INTF_FRAME_COUNT);
+
+	uint32_t d0_ctrl = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_CTRL) : 0;
+	uint32_t d0_status = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_STATUS) : 0;
+	uint32_t d0_fifo = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_FIFO_STATUS) : 0;
+	uint32_t d0_lane = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_LANE_STATUS) : 0;
+	uint32_t d0_clk = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_CLK_CTRL) : 0;
+	uint32_t d0_vid = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_VIDEO_MODE_CTRL) : 0;
+	uint32_t d0_cphy = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_CPHY_MODE_CTRL) : 0;
+	uint32_t d0_timeout = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_TIMEOUT_STATUS) : 0;
+	uint32_t d0_ack = survey.dsi0 ? sv_rd(survey.dsi0, SV_DSI_ACK_ERR_STATUS) : 0;
+
+	uint32_t gdscr = survey.dispcc ? sv_rd(survey.dispcc, SV_DISPCC_GDSCR) : 0;
+	uint32_t ahb = survey.dispcc ? sv_rd(survey.dispcc, SV_DISPCC_AHB_CBCR) : 0;
+	uint32_t mdp_cbcr = survey.dispcc ? sv_rd(survey.dispcc, SV_DISPCC_MDP_CBCR) : 0;
+	uint32_t ahb1 = survey.dispcc ? sv_rd(survey.dispcc, SV_DISPCC_AHB1_CBCR) : 0;
+	uint32_t vsync = survey.dispcc ? sv_rd(survey.dispcc, SV_DISPCC_VSYNC_CBCR) : 0;
+	uint32_t gcc_ahb = survey.gcc ? sv_rd(survey.gcc, SV_GCC_DISP_AHB_CBCR) : 0;
+	uint32_t mdss_ver = survey.mdss ? sv_rd(survey.mdss, 0) : 0;
+
+	IOLog("MiniIOMobileFramebuffer: survey %llu at %llu ms:\n"
+	    "  ctl top %08x intf %08x fetch %08x layer_act %08x pipe_act %08x dsc_act %08x layer0 %08x flush %08x\n"
+	    "  vig0 addr %08x size %08x stride %08x fmt %08x op %08x | vig1 addr %08x\n"
+	    "  lm0 %08x lm1 %08x\n"
+	    "  intf1 en %08x frames %u (+%u) line %u (+%u) status %08x tear %08x | intf2 en %08x frames %u\n"
+	    "  dsi0 ctrl %08x status %08x fifo %08x lane %08x clk %08x vid %08x cphy %08x timeout %08x ack %08x\n"
+	    "  dsi1 ctrl %08x status %08x lane %08x\n"
+	    "  dispcc gdscr %08x ahb %08x mdp %08x ahb1 %08x vsync %08x | gcc ahb %08x | mdss %08x\n",
+	    (unsigned long long) survey.slot, (unsigned long long) ms,
+	    ctl_top, ctl_intf, ctl_fetch, ctl_layer_act, ctl_pipe_act, ctl_dsc_act, ctl_layer0, ctl_flush,
+	    v0_addr, v0_size, v0_stride, v0_fmt, v0_op, v1_addr,
+	    lm0, lm1,
+	    f1_en, f1_frames, f1_frames - survey.frame_first, f1_line, f1_line - survey.line_first, f1_status, f1_tear,
+	    f2_en, f2_frames,
+	    d0_ctrl, d0_status, d0_fifo, d0_lane, d0_clk, d0_vid, d0_cphy, d0_timeout, d0_ack,
+	    survey.dsi1 ? sv_rd(survey.dsi1, SV_DSI_CTRL) : 0,
+	    survey.dsi1 ? sv_rd(survey.dsi1, SV_DSI_STATUS) : 0,
+	    survey.dsi1 ? sv_rd(survey.dsi1, SV_DSI_LANE_STATUS) : 0,
+	    gdscr, ahb, mdp_cbcr, ahb1, vsync, gcc_ahb, mdss_ver);
+	{
+		uint32_t sum = sv_fb_sum(survey.fb, survey.fb_row_bytes, survey.fb_rows);
+		uint32_t alt0 = 0, alt1 = 0;
+
+		/* the copy the loader's splash path makes (0xfd400000), mapped here: is the display
+		 * reading that one rather than the boot framebuffer? */
+		if (survey.alt != 0) {
+			alt0 = sv_rd(survey.alt, 0);
+			alt1 = sv_rd(survey.alt, 0x4000);   /* a page further in */
+		}
+		IOLog("MiniIOMobileFramebuffer: survey %llu fb sum %08x (%s) | fd400000 %08x %08x\n",
+		    (unsigned long long) survey.slot, sum,
+		    sum == survey.fb_sum_first ? "unchanged" : "changed", alt0, alt1);
+	}
+
+	/* the next slot */
+	uint64_t period;
+
+	nanoseconds_to_absolutetime((uint64_t) SURVEY_SLOT_MS * NSEC_PER_MSEC, &period);
+	thread_call_enter_delayed(survey.call, mach_absolute_time() + period);
+}
+
+static void
+sv_run(thread_call_param_t, thread_call_param_t)
+{
+	sv_slot();
+}
+
+static void
+survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
+{
+	uint32_t on = 1, ms = SURVEY_DEFAULT_MS;
+
+	if (PE_parse_boot_argn("fb_survey", &on, sizeof(on)) && on == 0) {
+		return;
+	}
+	PE_parse_boot_argn("fb_survey_ms", &ms, sizeof(ms));
+	if (ms == 0 || ms > 120000u) {
+		ms = SURVEY_DEFAULT_MS;
+	}
+	survey.mdss = ml_io_map(SV_MDSS_PHYS, 0x1000);
+	survey.mdp = ml_io_map(SV_MDP_PHYS, 0x93000);
+	survey.dsi0 = ml_io_map(SV_DSI0_PHYS, 0x1000);
+	survey.dsi1 = ml_io_map(SV_DSI1_PHYS, 0x1000);
+	survey.dispcc = ml_io_map(SV_DISPCC_PHYS, 0x10000);
+	survey.gcc = ml_io_map(SV_GCC_PHYS, 0x1000);
+	if (survey.mdp == 0) {
+		IOLog("MiniIOMobileFramebuffer: survey: cannot map the MDP; no survey\n");
+		return;
+	}
+	survey.alt = ml_io_map(0xfd400000ULL, 0x8000);
+	survey.ms = ms;
+	survey.began = mach_absolute_time();
+	survey.slot = 0;
+	survey.frame_first = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_FRAME_COUNT);
+	survey.line_first = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_LINE_COUNT);
+	survey.fb = fb;
+	survey.fb_row_bytes = row_bytes;
+	survey.fb_rows = rows;
+	survey.fb_sum_first = sv_fb_sum(fb, row_bytes, rows);
+	survey.call = thread_call_allocate(sv_run, NULL);
+	if (survey.call == NULL) {
+		IOLog("MiniIOMobileFramebuffer: survey: no thread call; no survey\n");
+		return;
+	}
+	survey.ready = true;
+	IOLog("MiniIOMobileFramebuffer: survey: every %u ms for %u ms; fb %p %ux%u row %u sum %08x, "
+	    "intf1 frames %u line %u\n", SURVEY_SLOT_MS, ms, fb, rows ? row_bytes / 4 : 0, rows, row_bytes,
+	    survey.fb_sum_first, survey.frame_first, survey.line_first);
+	thread_call_enter(survey.call);
+}

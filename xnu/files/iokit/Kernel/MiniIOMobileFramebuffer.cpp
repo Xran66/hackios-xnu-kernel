@@ -50,6 +50,7 @@ micros(uint64_t absolute)
 }
 
 #include "MiniFramebufferFlip.inc"
+#include "MiniFramebufferSurvey.inc"
 
 extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
 extern "C" int cpu_number(void);
@@ -557,6 +558,7 @@ IOMobileFramebuffer::start(IOService * provider)
 		IOLog("MiniIOMobileFramebuffer: display bandwidth votes: MM0 %u, SH0 %u, MC0 %u\n",
 		    mm0 ? 1u : 0u, sh0 ? 1u : 0u, mc0 ? 1u : 0u);
 	}
+	survey_start(fBase, fRowBytes, fPanelHeight);
 	fWidth = gFBWidth ? gFBWidth : fPanelWidth;
 	fHeight = gFBHeight ? gFBHeight : fPanelHeight;
 	if (gFBScale != 0 && gFBScale != kFBDefaultScale) {
