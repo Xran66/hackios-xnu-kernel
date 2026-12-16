@@ -70,7 +70,7 @@
 
 /* The GCC branch the display's AHB comes from. */
 #define SV_GCC_PHYS             0x00127000UL
-#define SV_GCC_DISP_AHB_CBCR    0x27004u
+#define SV_GCC_DISP_AHB_CBCR    0x004u   /* gcc + 0x004, as flip_clocks reads it */
 
 #define SV_MDSS_PHYS            0x0ae00000UL
 #define SV_MDP_PHYS             0x0ae01000UL
