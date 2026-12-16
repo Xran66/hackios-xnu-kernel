@@ -87,6 +87,7 @@ static struct {
 	uint32_t        bytes, slot_bytes, rows;
 	int             shown;                  /* the buffer the pipes were last pointed at */
 	bool            ready, needStart, pending, drew;
+	bool            single_buffer;          /* B did not fit: draw into A, the buffer on screen */
 	int32_t         band0, band1;           /* the panel rows this frame changed */
 	int32_t         stale0, stale1;         /* the rows the buffer off screen lacks: what the last flip changed */
 	uint64_t        flips, late;
@@ -375,8 +376,15 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 	uint32_t slot_bytes = (gDpuScale != 0 && bytes < FLIP_DPU_SCALE_SLOT_BYTES) ? FLIP_DPU_SCALE_SLOT_BYTES : bytes;
 
 	b = (fb + slot_bytes + 0xfffff) & ~0xfffffULL;
-	if (gFlip < 2 || fb < FLIP_SPLASH_PHYS || b + slot_bytes > FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE) {
+	if (gFlip < 2 || fb < FLIP_SPLASH_PHYS) {
 		return;
+	}
+	/* A second buffer does not fit in the splash region (a panel bigger than the one the
+	 * region was sized for: 1904x3040 needs 46 MiB of the 43 MiB there). One buffer then:
+	 * B is A, the frame is drawn where the pipes read it. Tearing instead of a black panel. */
+	if (b + slot_bytes > FLIP_SPLASH_PHYS + FLIP_SPLASH_SIZE) {
+		b = fb;
+		single_buffer = 1;
 	}
 	/* the pipes that read A, or B where a kernel before this one left them */
 	for (unsigned p = 0; p < FLIP_PIPES; p++) {
@@ -400,10 +408,12 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 	if (gFBIdleProbe != 0) {
 		__atomic_store_n(&gFBIdleProbeIntf, flip.intf, __ATOMIC_RELEASE);
 	}
-	for (uint64_t at = fb + ((bytes + 0xfffffULL) & ~0xfffffULL); at < b + slot_bytes; at += 0x100000) {
-		if (pmap_valid_address(at)) {
-			IOLog("MiniIOMobileFramebuffer: flip: %#llx is the kernel's memory: no second buffer\n", at);
-			return;
+	if (!flip.single_buffer) {
+		for (uint64_t at = fb + ((bytes + 0xfffffULL) & ~0xfffffULL); at < b + slot_bytes; at += 0x100000) {
+			if (pmap_valid_address(at)) {
+				IOLog("MiniIOMobileFramebuffer: flip: %#llx is the kernel's memory: no second buffer\n", at);
+				return;
+			}
 		}
 	}
 	flip.flush |= FLIP_CTL_FLUSH_CTL;
@@ -414,7 +424,7 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 		flip.va[0] = fbBase;
 		slot_bytes = bytes;
 	}
-	flip.va[1] = (uint8_t *) ml_io_map_wcomb((vm_offset_t) b, slot_bytes);
+	flip.va[1] = flip.single_buffer ? flip.va[0] : (uint8_t *) ml_io_map_wcomb((vm_offset_t) b, slot_bytes);
 	flip.bytes = bytes;
 	flip.slot_bytes = slot_bytes;
 	flip.rows = rows;
@@ -438,8 +448,9 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 	flip.band0 = INT32_MAX;
 	flip.band1 = INT32_MIN;
 	flip.ready = true;
-	IOLog("MiniIOMobileFramebuffer: flip: ctl%u, pipes %#x (flush %#x%s); frames flip between %#llx and %#llx\n",
-	    flip.ctl, flip.pipes, flip.flush, flip.needStart ? ", a start each" : "", fb, b);
+	IOLog("MiniIOMobileFramebuffer: flip: ctl%u, pipes %#x (flush %#x%s); frames flip between %#llx and %#llx%s\n",
+	    flip.ctl, flip.pipes, flip.flush, flip.needStart ? ", a start each" : "", fb, b,
+	    flip.single_buffer ? " (one buffer: B does not fit the splash region)" : "");
 }
 
 /* Where the next frame is drawn: the buffer off screen, once the last flip has been taken. */
@@ -451,6 +462,11 @@ flip_target(uint8_t * base)
 	}
 	if (!flip_resume_probe("swap")) {
 		return NULL;
+	}
+	if (flip.single_buffer) {
+		/* one buffer: the frame goes where the pipes read, no flip to wait for */
+		flip.pending = false;
+		return flip.va[0];
 	}
 	if (flip.pending && !flip_taken(40000, true)) {
 		flip.late++;
@@ -493,6 +509,16 @@ static void
 flip_present(uint32_t swap)
 {
 	if (!flip.ready || !flip.drew) {
+		return;
+	}
+	if (flip.single_buffer) {
+		/* the frame is already in the buffer the pipes read: nothing to flip, just count it */
+		flip.drew = false;
+		flip.band0 = INT32_MAX;
+		flip.band1 = INT32_MIN;
+		if (++flip.flips % 4096 == 1) {
+			IOLog("MiniIOMobileFramebuffer: flip: %llu frames drawn in place (one buffer)\n", flip.flips);
+		}
 		return;
 	}
 	flip_point(flip.shown ^ 1);
