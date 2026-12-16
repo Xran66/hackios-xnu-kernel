@@ -524,7 +524,22 @@ IOMobileFramebuffer::start(IOService * provider)
 		thread_set_thread_name(thread, "frames to the panel: a helper");
 		thread_deallocate(thread);
 	}
-	fBase = (uint8_t *) vinfo.v_baseaddr;
+	/*
+	 * Do NOT draw through the text console's v_baseaddr. It is a virtual mapping whose backing
+	 * physical page is NOT the boot framebuffer: a write there reads back fine but is invisible
+	 * through the physical address the display reads (0xfc800000 was all zero even after dc cvac).
+	 * Map the boot framebuffer's PHYSICAL address write-combine; that is the memory the DPU scans.
+	 */
+	fBase = (uint8_t *) ml_io_map_wcomb((vm_offset_t) vinfo.v_physaddr,
+	    (vm_size_t) (vinfo.v_rowBytes * vinfo.v_height));
+	if (fBase == NULL) {
+		fBase = (uint8_t *) vinfo.v_baseaddr;   /* last resort, but the display will stay dark */
+		IOLog("MiniIOMobileFramebuffer: could not map the physical framebuffer\n");
+	} else {
+		IOLog("MiniIOMobileFramebuffer: framebuffer mapped from physical %#llx -> %p "
+		    "(text-console base was %#llx)\n", (uint64_t) vinfo.v_physaddr, fBase,
+		    (uint64_t) vinfo.v_baseaddr);
+	}
 	/* Does a write through this address land where the display reads? A read-back tells a wrong
 	 * mapping (the loader ran identity-mapped, this kernel does not) from a right one. */
 	{
