@@ -344,7 +344,7 @@ sv_dsi_video_only(void)
 static void
 sv_smmu_bypass_display(void)
 {
-	vm_offset_t smmu = ml_io_map(SV_SMMU_PHYS, 0x2000);
+	vm_offset_t smmu = ml_io_map(SV_SMMU_PHYS, 0x21000);   /* must cover CB2 at +0x1f000 */
 
 	if (smmu == 0) {
 		IOLog("MiniIOMobileFramebuffer: smmu: cannot map; display reads may fault\n");
@@ -382,7 +382,7 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 	survey.dsi1 = ml_io_map(SV_DSI1_PHYS, 0x1000);
 	survey.dispcc = ml_io_map(SV_DISPCC_PHYS, 0x10000);
 	survey.gcc = ml_io_map(SV_GCC_PHYS, 0x1000);
-	survey.smmu = ml_io_map(SV_SMMU_PHYS, 0x2000);
+	survey.smmu = ml_io_map(SV_SMMU_PHYS, 0x21000);   /* must cover CB2 at +0x1f000 */
 	if (survey.mdp == 0) {
 		IOLog("MiniIOMobileFramebuffer: survey: cannot map the MDP; no survey\n");
 		return;
