@@ -102,7 +102,7 @@ static struct {
 	vm_offset_t gcc;
 	vm_offset_t smmu;
 	uint64_t        fbPhys;
-	IOMemoryMap *  solidMap;   /* uncached physical view for fb_solid */
+	vm_offset_t     solidMap;   /* uncached physical view for fb_solid */
 	thread_call_t call;
 	uint64_t began;                 /* when the survey started */
 	uint64_t slot;                  /* which line this is */
@@ -264,8 +264,8 @@ sv_slot(void)
 		/* fb_solid=<bgra>: fill the whole frame with a colour, to see whether the panel shows it */
 		uint32_t solid = 0;
 
-		if (PE_parse_boot_argn("fb_solid", &solid, sizeof(solid)) && solid != 0 && survey.solidMap != NULL) {
-			uint32_t * p = (uint32_t *) survey.solidMap->getVirtualAddress();
+		if (PE_parse_boot_argn("fb_solid", &solid, sizeof(solid)) && solid != 0 && survey.solidMap != 0) {
+			uint32_t * p = (uint32_t *) survey.solidMap;
 			size_t n = (size_t) (survey.fb_row_bytes * survey.fb_rows) / 4;
 
 			for (size_t i = 0; i < n; i++) { p[i] = solid; }
@@ -453,11 +453,10 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows, uint64_t fbP
 	survey.alt = ml_io_map(0xfd400000ULL, 0x8000);
 	/* persistent UNCACHED mapping of the physical framebuffer: what physpaint used to make red show */
 	{
-		IOMemoryDescriptor * sd = IOMemoryDescriptor::withPhysicalAddress(
-		    (IOPhysicalAddress) survey.fbPhys,
-		    (IOByteCount) (survey.fb_row_bytes * survey.fb_rows), kIODirectionInOut);
-		survey.solidMap = sd ? sd->map(kIOMapAnywhere | kIOMapInhibitCache) : NULL;
-		IOLog("MiniIOMobileFramebuffer: survey solidMap %p\n", survey.solidMap);
+		survey.solidMap = ml_io_map_wcomb((vm_offset_t) survey.fbPhys,
+		    (vm_size_t) (survey.fb_row_bytes * survey.fb_rows));
+		IOLog("MiniIOMobileFramebuffer: survey solidMap %p (pa %llx)\n",
+		    (void *) survey.solidMap, (unsigned long long) survey.fbPhys);
 	}
 	survey.ms = ms;
 	survey.began = mach_absolute_time();
