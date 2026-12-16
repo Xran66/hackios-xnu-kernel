@@ -539,6 +539,21 @@ IOMobileFramebuffer::start(IOService * provider)
 		IOLog("MiniIOMobileFramebuffer: fb %#llx (pa %#llx) %ux%u row %u: wrote 5a5a1234, read %08x (%s)\n",
 		    (uint64_t) vinfo.v_baseaddr, vinfo.v_physaddr, vinfo.v_width, vinfo.v_height, vinfo.v_rowbytes,
 		    back, back == 0x5a5a1234 ? "the same memory" : "NOT the same memory");
+		/* Does a dc cvac at the virtual address make the write visible through the PHYSICAL
+		 * address (what the display reads)? If not, the mapping or the clean is wrong. */
+		{
+			vm_offset_t pmap = ml_io_map((vm_offset_t) vinfo.v_physaddr, 0x1000);
+			uint32_t phys_beefore = pmap ? *(volatile uint32_t *)(pmap) : 0xdeadbeef;
+			uint32_t phys_after;
+
+			fb_clean_to_poc(fBase, 64);
+			phys_after = pmap ? *(volatile uint32_t *)(pmap) : 0xdeadbeef;
+			IOLog("MiniIOMobileFramebuffer: fb physview %08x -> %08x after dc cvac (want 5a5a1234)\n",
+			    phys_beefore, phys_after);
+			/* restore the byte we probed */
+			*(volatile uint32_t *)(void *) fBase = probe;
+			fb_clean_to_poc(fBase, 64);
+		}
 	}
 	fPanelWidth = vinfo.v_width;
 	fPanelHeight = vinfo.v_height;
