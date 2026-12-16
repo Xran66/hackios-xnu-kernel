@@ -22,6 +22,8 @@
 #define SV_CTL_PIPE_ACTIVE      0x12cu
 #define SV_CTL_LAYER_ACTIVE     0x130u
 #define SV_CTL_INTF_MASTER      0x134u
+#define SV_TOP_INTR_STATUS      0x14u    /* MDP TOP_INTR_STATUS: bit26 INTF1 underrun, bit28 INTF2 */
+#define SV_UNDERRUN_BITS        ((1u << 26) | (1u << 28))
 
 #define SV_VIG0                 0x4000u
 #define SV_VIG1                 0x6000u
@@ -36,8 +38,8 @@
 #define SV_LM0                  0x44000u
 #define SV_LM1                  0x45000u
 
-#define SV_INTF1                0x34000u
-#define SV_INTF2                0x35000u
+#define SV_INTF1                0x35000u   /* FLIP_INTF(1) */
+#define SV_INTF2                0x36000u   /* FLIP_INTF(2) */
 #define SV_INTF_TIMING_ENGINE   0x00u
 #define SV_INTF_FRAME_COUNT     0xacu
 #define SV_INTF_LINE_COUNT      0xb0u
@@ -72,6 +74,8 @@
 
 #define SV_MDSS_PHYS            0x0ae00000UL
 #define SV_MDP_PHYS             0x0ae01000UL
+
+extern "C" bool annibale_rpmh_bcm_vote(const char * name, uint64_t bw_bytes_per_sec, uint32_t raw_vote);
 
 static struct {
 	vm_offset_t mdss;               /* MDSS top (hw version) */
@@ -179,6 +183,16 @@ sv_slot(void)
 	uint32_t vsync = survey.dispcc ? sv_rd(survey.dispcc, SV_DISPCC_VSYNC_CBCR) : 0;
 	uint32_t gcc_ahb = survey.gcc ? sv_rd(survey.gcc, SV_GCC_DISP_AHB_CBCR) : 0;
 	uint32_t mdss_ver = survey.mdss ? sv_rd(survey.mdss, 0) : 0;
+	uint32_t top_intr = sv_rd(survey.mdp, SV_TOP_INTR_STATUS);
+	/* re-vote the display's bandwidth each slot: if the votes are what the display lost,
+	 * this puts them back and the panel should come back */
+	{
+		uint64_t bw = 2100ULL * 1000000ULL;
+
+		annibale_rpmh_bcm_vote("MM0", bw, 0);
+		annibale_rpmh_bcm_vote("SH0", bw, 0);
+		annibale_rpmh_bcm_vote("MC0", bw, 0);
+	}
 
 	IOLog("MiniIOMobileFramebuffer: survey %llu at %llu ms:\n"
 	    "  ctl top %08x intf %08x fetch %08x layer_act %08x pipe_act %08x dsc_act %08x layer0 %08x flush %08x\n"
@@ -199,6 +213,8 @@ sv_slot(void)
 	    survey.dsi1 ? sv_rd(survey.dsi1, SV_DSI_STATUS) : 0,
 	    survey.dsi1 ? sv_rd(survey.dsi1, SV_DSI_LANE_STATUS) : 0,
 	    gdscr, ahb, mdp_cbcr, ahb1, vsync, gcc_ahb, mdss_ver);
+	IOLog("MiniIOMobileFramebuffer: survey %llu top_intr %08x underrun %u\n",
+	    (unsigned long long) survey.slot, top_intr, (top_intr & SV_UNDERRUN_BITS) != 0 ? 1u : 0u);
 	{
 		uint32_t sum = sv_fb_sum(survey.fb, survey.fb_row_bytes, survey.fb_rows);
 		uint32_t alt0 = 0, alt1 = 0;
