@@ -43,6 +43,11 @@ static uint32_t gFBIdleProbeIntf;
 #define FLIP_CTL_INTF_ACTIVE    0x0f4
 #define FLIP_CTL_FETCH_ACTIVE   0x0fc
 #define FLIP_CTL_FLUSH_CTL      (1u << 17)
+#define FLIP_CTL_LAYER_ACTIVE   0x130u
+#define FLIP_CTL_PIPE_ACTIVE    0x12cu
+#define FLIP_CTL_DSC_ACTIVE     0x0e8u
+#define FLIP_CTL_MERGE_3D_ACTIVE 0x0e4u
+#define FLIP_CTL_INTF_MASTER    0x134u
 #define FLIP_LM(n)              (FLIP_MDP + 0x44000u + 0x1000u * (n))
 #define FLIP_INTF(n)            (FLIP_MDP + 0x34000u + 0x1000u * (n))
 #define FLIP_INTF_MDP_FRAMES    0xa4
@@ -218,6 +223,11 @@ flip_look(uint64_t fb)
 		    "fetch %08x\n", n, flip_rd(c + FLIP_CTL_LAYER(0)), flip_rd(c + FLIP_CTL_LAYER(1)), flip_rd(c + FLIP_CTL_TOP),
 		    flip_rd(c + FLIP_CTL_FLUSH), flip_rd(c + FLIP_CTL_START), flip_rd(c + FLIP_CTL_INTF_ACTIVE),
 		    flip_rd(c + FLIP_CTL_FETCH_ACTIVE));
+		/* what the layers are bound to: a layer nothing drives leaves the panel with no pixels */
+		IOLog("MiniIOMobileFramebuffer: flip: ctl%u: layer_active %08x pipe_active %08x dsc_active %08x "
+		    "merge_3d %08x intf_master %08x\n", n, flip_rd(c + FLIP_CTL_LAYER_ACTIVE), flip_rd(c + FLIP_CTL_PIPE_ACTIVE),
+		    flip_rd(c + FLIP_CTL_DSC_ACTIVE), flip_rd(c + FLIP_CTL_MERGE_3D_ACTIVE),
+		    flip_rd(c + FLIP_CTL_INTF_MASTER));
 	}
 	for (unsigned p = 0; p < FLIP_PIPES; p++) {
 		uint32_t b = FLIP_MDP + flipPipe[p].base;
@@ -512,7 +522,9 @@ flip_present(uint32_t swap)
 		return;
 	}
 	if (flip.single_buffer) {
-		/* the frame is already in the buffer the pipes read: nothing to flip, just count it */
+		/* the frame is in the buffer the pipes read: the panel is a command-mode one, so it
+		 * needs the CTL flush that latches what the pipes fetched -- point A again for it. */
+		flip_program(0);
 		flip.drew = false;
 		flip.band0 = INT32_MAX;
 		flip.band1 = INT32_MIN;
