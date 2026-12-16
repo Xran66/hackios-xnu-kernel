@@ -118,6 +118,13 @@ sv_rd(vm_offset_t base, uint32_t off)
 	return *(volatile uint32_t *) (base + off);
 }
 
+static inline void
+sv_wr(vm_offset_t base, uint32_t off, uint32_t value)
+{
+	*(volatile uint32_t *) (base + off) = value;
+	__builtin_arm_dsb(0xf);
+}
+
 /* A cheap sum of the framebuffer as the display sees it: every 64th word of every 64th row. */
 static uint32_t
 sv_fb_sum(const uint8_t * base, uint32_t row_bytes, uint32_t rows)
@@ -327,12 +334,41 @@ sv_dsi_video_only(void)
 	}
 }
 
+/*
+ * The DPU fetches the framebuffer at its physical address 0xfc800000 through APPS_SMMU SID 0x800.
+ * The firmware leaves context bank 2 in bypass (SCTLR.M=0), so a physical address works. Something
+ * in the kernel's early setup turning the VM on sets M=1 without a translation for the splash:
+ * every DPU read faults (FSR=0xff) and the panel goes black with the frame still in memory. Put the
+ * bank back in bypass and clear the faults, as the firmware had it (EldenDpuSmmu.h: want 0xe0, M=0).
+ */
+static void
+sv_smmu_bypass_display(void)
+{
+	vm_offset_t smmu = ml_io_map(SV_SMMU_PHYS, 0x2000);
+
+	if (smmu == 0) {
+		IOLog("MiniIOMobileFramebuffer: smmu: cannot map; display reads may fault\n");
+		return;
+	}
+	vm_offset_t cb2 = smmu + SV_SMMU_CB2_BASE;
+	uint32_t before = sv_rd(cb2, SV_CB_SCTLR);
+	uint32_t after = before & ~SV_SCTLR_M;   /* M=0: translate off, physical addresses pass through */
+
+	/* clear all fault status bits, and make faults terminate rather than stall (CFCFG=0) */
+	sv_wr(cb2, SV_CB_FSR, 0xffffffffu);
+	sv_wr(cb2, SV_CB_SCTLR, after & ~(1u << 7));
+	__builtin_arm_dsb(0xf);
+	IOLog("MiniIOMobileFramebuffer: smmu CB2 sctlr %08x -> %08x (M=0 bypass), fsr now %08x\n",
+	    before, sv_rd(cb2, SV_CB_SCTLR), sv_rd(cb2, SV_CB_FSR));
+}
+
 static void
 survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 {
 	uint32_t on = 1, ms = SURVEY_DEFAULT_MS;
 
 	/* sv_dsi_video_only() is not called: clearing CMD_MODE_EN broke the DCS brightness write */
+	sv_smmu_bypass_display();
 	if (PE_parse_boot_argn("fb_survey", &on, sizeof(on)) && on == 0) {
 		return;
 	}
