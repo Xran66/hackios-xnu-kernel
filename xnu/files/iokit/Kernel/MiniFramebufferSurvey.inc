@@ -82,6 +82,11 @@
 #define SV_SMMU_CBAR_BASE       0x1000u
 #define SV_SMMU_GROUP           2u
 #define SV_SMMU_BANK            2u
+#define SV_SMMU_CB2_BASE        0x1f000u    /* from CBAR2 */
+#define SV_CB_SCTLR             0x000u
+#define SV_CB_FSR               0x058u
+#define SV_CB_FAR_LO            0x060u
+#define SV_SCTLR_M              (1u << 0)
 
 extern "C" bool annibale_rpmh_bcm_vote(const char * name, uint64_t bw_bytes_per_sec, uint32_t raw_vote);
 extern "C" void flush_dcache(vm_offset_t addr, unsigned len, int phys);
@@ -233,6 +238,12 @@ sv_slot(void)
 		    sv_rd(survey.smmu, SV_SMMU_SMR_BASE + 4u * SV_SMMU_GROUP),
 		    sv_rd(survey.smmu, SV_SMMU_S2CR_BASE + 4u * SV_SMMU_GROUP),
 		    sv_rd(survey.smmu, SV_SMMU_CBAR_BASE + 4u * SV_SMMU_BANK), SV_SMMU_BANK);
+		vm_offset_t cb2 = survey.smmu + SV_SMMU_CB2_BASE;
+		uint32_t cb_sctlr = sv_rd(cb2, SV_CB_SCTLR);
+		uint32_t cb_fsr = sv_rd(cb2, SV_CB_FSR);
+		uint32_t cb_far = sv_rd(cb2, SV_CB_FAR_LO);
+		IOLog("MiniIOMobileFramebuffer: survey %llu CB2 sctlr %08x (M=%u) fsr %08x far %08x\n",
+		    (unsigned long long) survey.slot, cb_sctlr, (cb_sctlr & SV_SCTLR_M) != 0 ? 1u : 0u, cb_fsr, cb_far);
 	}
 	{
 		uint32_t sum = sv_fb_sum(survey.fb, survey.fb_row_bytes, survey.fb_rows);
