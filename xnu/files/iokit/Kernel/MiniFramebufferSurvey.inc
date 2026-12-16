@@ -327,6 +327,95 @@ sv_dsi_video_only(void)
 	}
 }
 
+
+/*
+ * Deep, SAFE read of the display SMMU context bank 2, using the same technique as UniXNU's
+ * EldenDpuSmmu.h: IOMemoryDescriptor with kIODirectionIn + kIOMapReadOnly + kIOMapInhibitCache,
+ * read with a plain ldr (not ml_io_map, which faulted when we touched CB2). Called once at start.
+ * Tells us whether the DPU's translation for IOVA 0xfc800000 is present or broken.
+ */
+#define SV_CB_SCTLR_OFS   0x000u
+#define SV_CB_TCR2_OFS    0x010u
+#define SV_CB_TTBR0LO_OFS 0x020u
+#define SV_CB_TTBR0HI_OFS 0x024u
+#define SV_CB_TCR_OFS     0x030u
+#define SV_CB_FSR_OFS     0x058u
+#define SV_CB_FARLO_OFS   0x060u
+
+static uint32_t
+sv_smmu_ld(const uint8_t * base, uint32_t off)
+{
+	uint32_t v = 0;
+
+	__asm__ volatile ("ldr %w0, [%1]" : "=r" (v) : "r" (base + off) : "memory");
+	return v;
+}
+
+static void
+sv_smmu_deep_read(void)
+{
+	/* global space, read-only: confirm routing once more */
+	IOMemoryDescriptor * gd = IOMemoryDescriptor::withPhysicalAddress(
+	    (IOPhysicalAddress) SV_SMMU_PHYS, 0x2000u, kIODirectionIn);
+	IOMemoryMap * gm = gd ? gd->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapInhibitCache) : NULL;
+	if (gm && gm->getVirtualAddress() != 0) {
+		const uint8_t * gv = (const uint8_t *) gm->getVirtualAddress();
+		uint32_t smr2 = sv_smmu_ld(gv, SV_SMMU_SMR_BASE + 4u * SV_SMMU_GROUP);
+		uint32_t s2cr2 = sv_smmu_ld(gv, SV_SMMU_S2CR_BASE + 4u * SV_SMMU_GROUP);
+		uint32_t cbar2 = sv_smmu_ld(gv, SV_SMMU_CBAR_BASE + 4u * SV_SMMU_BANK);
+		IOLog("MiniIOMobileFramebuffer: smmu-deep global SMR2 %08x S2CR2 %08x CBAR2 %08x\n",
+		    smr2, s2cr2, cbar2);
+	}
+	if (gm) { gm->release(); }
+	if (gd) { gd->release(); }
+
+	/* context bank 2 page, read-only */
+	uint64_t cbpa = SV_SMMU_PHYS + (uint64_t) SV_SMMU_CB2_BASE;
+	IOMemoryDescriptor * bd = IOMemoryDescriptor::withPhysicalAddress(
+	    (IOPhysicalAddress) cbpa, 0x1000u, kIODirectionIn);
+	IOMemoryMap * bm = bd ? bd->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapInhibitCache) : NULL;
+	if (!bm || bm->getVirtualAddress() == 0) {
+		IOLog("MiniIOMobileFramebuffer: smmu-deep CB2 map FAILED (no safe read)\n");
+	} else {
+		const uint8_t * bv = (const uint8_t *) bm->getVirtualAddress();
+		uint32_t sctlr = sv_smmu_ld(bv, SV_CB_SCTLR_OFS);
+		uint32_t tcr2 = sv_smmu_ld(bv, SV_CB_TCR2_OFS);
+		uint32_t ttbrlo = sv_smmu_ld(bv, SV_CB_TTBR0LO_OFS);
+		uint32_t ttbrhi = sv_smmu_ld(bv, SV_CB_TTBR0HI_OFS);
+		uint32_t tcr = sv_smmu_ld(bv, SV_CB_TCR_OFS);
+		uint32_t fsr = sv_smmu_ld(bv, SV_CB_FSR_OFS);
+		uint32_t far = sv_smmu_ld(bv, SV_CB_FARLO_OFS);
+		IOLog("MiniIOMobileFramebuffer: smmu-deep CB2 sctlr %08x (M=%u CFG=%u) tcr2 %08x tcr %08x "
+		    "ttbr0 %08x%08x fsr %08x far %08x\n",
+		    sctlr, (sctlr & 1u) ? 1u : 0u, (sctlr >> 4) & 7u, tcr2, tcr,
+		    ttbrhi, ttbrlo, fsr, far);
+
+		/* If translation is on (M=1), follow TTBR0 -> L1 and print the descriptor that
+		 * covers IOVA 0xfc800000 (L1 index 3 for a 1GiB-block scheme, index 2 for 0x80000000). */
+		if ((sctlr & 1u) != 0 && (ttbrlo & 0x3u) == 0) {
+			uint64_t ttbr = ((uint64_t) ttbrhi << 32) | ttbrlo;
+			uint64_t l1pa = ttbr & ~0x3fffULL;
+			IOMemoryDescriptor * ld = IOMemoryDescriptor::withPhysicalAddress(
+			    (IOPhysicalAddress) l1pa, 0x1000u, kIODirectionIn);
+			IOMemoryMap * lm = ld ? ld->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapInhibitCache) : NULL;
+			if (lm && lm->getVirtualAddress() != 0) {
+				const uint8_t * lv = (const uint8_t *) lm->getVirtualAddress();
+				/* AArch64 LPAE: each L1 entry is 8 bytes; 0xfc800000 is in L1[3] (0xc0000000..0xffffffff)
+				 * if 1GiB blocks, or L1[2] (0x80000000..0xbfffffff) does not cover it. Read both. */
+				uint64_t l1_2 = *(const volatile uint64_t *)(lv + 2 * 8);
+				uint64_t l1_3 = *(const volatile uint64_t *)(lv + 3 * 8);
+				IOLog("MiniIOMobileFramebuffer: smmu-deep TTBR0 l1pa %llx L1[2] %016llx L1[3] %016llx "
+				    "(L1[3] covers 0xfc800000; want a 1GiB RW identity desc)\n",
+				    (unsigned long long) l1pa, (unsigned long long) l1_2, (unsigned long long) l1_3);
+			}
+			if (lm) { lm->release(); }
+			if (ld) { ld->release(); }
+		}
+	}
+	if (bm) { bm->release(); }
+	if (bd) { bd->release(); }
+}
+
 static void
 survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 {
@@ -347,6 +436,7 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 	survey.dispcc = ml_io_map(SV_DISPCC_PHYS, 0x10000);
 	survey.gcc = ml_io_map(SV_GCC_PHYS, 0x1000);
 	survey.smmu = ml_io_map(SV_SMMU_PHYS, 0x2000);    /* global space only (SMR/S2CR/CBAR) */
+	sv_smmu_deep_read();
 	if (survey.mdp == 0) {
 		IOLog("MiniIOMobileFramebuffer: survey: cannot map the MDP; no survey\n");
 		return;

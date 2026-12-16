@@ -48,6 +48,7 @@ micros(uint64_t absolute)
 	return ns / 1000;
 }
 
+#include <IOKit/IOMemoryDescriptor.h>
 #include "MiniFramebufferFlip.inc"
 #include "MiniFramebufferSurvey.inc"
 
