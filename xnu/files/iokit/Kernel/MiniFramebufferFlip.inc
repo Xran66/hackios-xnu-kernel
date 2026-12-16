@@ -20,6 +20,28 @@
  * Ported from hakios-arm64e-dada's bsd/dev/hakios_dada_dpu.c (APSL 2.0). Included by
  * MiniIOMobileFramebuffer.cpp.
  */
+/* Clean a virtual-address range to the Point of Coherency (dc cvac, dsb sy). The display
+ * controller is another observer of this memory; a clean to PoU would not make our writes visible
+ * to it. This is exactly what the loader and UniXNU's cleanCacheRange do. */
+static inline void
+fb_clean_to_poc(const uint8_t * va, size_t bytes)
+{
+	if (va == NULL || bytes == 0) {
+		return;
+	}
+	uint64_t ctr = 0;
+
+	__asm__ volatile ("mrs %0, ctr_el0" : "=r" (ctr));
+	size_t line = (size_t) 4 << ((ctr >> 16) & 0xf);
+	uintptr_t start = (uintptr_t) va & ~(line - 1);
+	uintptr_t end = (uintptr_t) va + bytes;
+
+	for (uintptr_t a = start; a < end; a += line) {
+		__asm__ volatile ("dc cvac, %0" : : "r" (a) : "memory");
+	}
+	__asm__ volatile ("dsb sy" : : : "memory");
+}
+
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
 extern "C" boolean_t pmap_valid_address(uint64_t pa);
@@ -536,8 +558,7 @@ flip_present(uint32_t swap)
 			y1 = flip.rows;
 		}
 		if (y1 > y0 && stride != 0 && flip.va[0] != NULL) {
-			flush_dcache((vm_offset_t) (uintptr_t) (flip.va[0] + (size_t) y0 * stride),
-			    (unsigned) ((size_t) (y1 - y0) * stride), 0);
+			fb_clean_to_poc(flip.va[0] + (size_t) y0 * stride, (size_t) (y1 - y0) * stride);
 		}
 	}
 	if (flip.single_buffer) {

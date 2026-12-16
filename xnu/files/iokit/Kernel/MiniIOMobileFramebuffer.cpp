@@ -881,7 +881,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	 * showing the frame from before (the boot splash), however much the framebuffer holds.
 	 */
 	if (layers != 0 || cleared_black) {
-		flush_dcache((vm_offset_t) (uintptr_t) fBase, (unsigned) ((size_t) fPanelHeight * fRowBytes), 0);
+		fb_clean_to_poc(fBase, (size_t) fPanelHeight * fRowBytes);
 	}
 	flip_present(swap_id);
 	drawn = mach_absolute_time();

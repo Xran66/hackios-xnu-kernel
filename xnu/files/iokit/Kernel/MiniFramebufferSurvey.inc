@@ -271,8 +271,7 @@ sv_slot(void)
 				}
 			}
 			(void) row;
-			flush_dcache((vm_offset_t) (uintptr_t) survey.fb,
-			    (unsigned) ((size_t) survey.fb_rows * survey.fb_row_bytes), 0);
+			fb_clean_to_poc(survey.fb, (size_t) survey.fb_rows * survey.fb_row_bytes);
 		}
 	}
 	IOLog("MiniIOMobileFramebuffer: survey %llu fb sum %08x (%s) | fd400000 %08x %08x\n",
