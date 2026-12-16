@@ -93,6 +93,7 @@ static struct {
 	vm_offset_t dsi1;
 	vm_offset_t dispcc;
 	vm_offset_t gcc;
+	vm_offset_t smmu;
 	thread_call_t call;
 	uint64_t began;                 /* when the survey started */
 	uint64_t slot;                  /* which line this is */
