@@ -791,6 +791,8 @@ ui_draw_ios_boot_splash(void)
 	ui_boot_progress(4, "Preparing iOS 26 boot environment...", log_buf, log_len);
 }
 
+int loader_dbg;   /* boot-arg loader_dbg=1: boot-console watchdog tracing */
+
 static int
 ui_boot_watch_due(uint64_t now, uint64_t freq, uint32_t *prev_len)
 {
@@ -845,10 +847,18 @@ ui_boot_watch_step(const char *klog, uint32_t len)
 			stop_after = 1;
 		}
 		ui_boot_progress(pct, stage, klog, len);
+		if (loader_dbg) {
+			print("[watchdbg] len=%d pct=%d done=%d stop=%d\n",
+			    (uint64_t) len, (uint64_t) pct, (uint64_t) UI_BOOT.done, (uint64_t) stop_after);
+		}
 		if (stop_after) {
 			UI_BOOT.done = 1;
 		}
 	} else {
+		if (loader_dbg) {
+			print("[watchdbg] unchanged len=%d last=%d done=%d\n",
+			    (uint64_t) len, (uint64_t) UI_BOOT.last_len, (uint64_t) UI_BOOT.done);
+		}
 		ui_boot_progress(UI_BOOT.pct, UI_BOOT.stage, NULL, UI_BOOT.last_len);
 	}
 }

@@ -489,7 +489,10 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	gamut_p3 = 0;
 	front_cam_rotation_isp = 0;     /* K90's measured mounting angle; frontcamrot= overrides */
 	hc_requested = 0;
+	extern int loader_dbg;
+	loader_dbg = 0;
 	for (const char *c = pi.cmdline; *c; c++) {
+		if (starts_with(c, "loader_dbg=1") && (c == pi.cmdline || c[-1] == ' ')) loader_dbg = 1;
 		if (starts_with(c, "bootcpu=") && (c == pi.cmdline || c[-1] == ' ') && c[8] >= '0' && c[8] <= '7') {
 			kernel_mpidr = PLAT->core_mpidr[c[8] - '0'];
 		}
