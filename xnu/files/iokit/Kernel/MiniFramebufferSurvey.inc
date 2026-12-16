@@ -76,6 +76,7 @@
 #define SV_MDP_PHYS             0x0ae01000UL
 
 extern "C" bool annibale_rpmh_bcm_vote(const char * name, uint64_t bw_bytes_per_sec, uint32_t raw_vote);
+extern "C" void flush_dcache(vm_offset_t addr, unsigned len, int phys);
 
 static struct {
 	vm_offset_t mdss;               /* MDSS top (hw version) */
@@ -225,7 +226,26 @@ sv_slot(void)
 			alt0 = sv_rd(survey.alt, 0);
 			alt1 = sv_rd(survey.alt, 0x4000);   /* a page further in */
 		}
-		IOLog("MiniIOMobileFramebuffer: survey %llu fb sum %08x (%s) | fd400000 %08x %08x\n",
+		{
+		/* fb_solid=<bgra>: fill the whole frame with a colour, to see whether the panel shows it */
+		uint32_t solid = 0;
+
+		if (PE_parse_boot_argn("fb_solid", &solid, sizeof(solid)) && solid != 0 && survey.fb != NULL) {
+			uint32_t * row = (uint32_t *) (void *) survey.fb;
+
+			for (uint32_t y = 0; y < survey.fb_rows; y++) {
+				uint32_t * p = (uint32_t *) (void *) ((uint8_t *) survey.fb + (size_t) y * survey.fb_row_bytes);
+
+				for (uint32_t x = 0; x < survey.fb_row_bytes / 4; x++) {
+					p[x] = solid;
+				}
+			}
+			(void) row;
+			flush_dcache((vm_offset_t) (uintptr_t) survey.fb,
+			    (unsigned) ((size_t) survey.fb_rows * survey.fb_row_bytes), 0);
+		}
+	}
+	IOLog("MiniIOMobileFramebuffer: survey %llu fb sum %08x (%s) | fd400000 %08x %08x\n",
 		    (unsigned long long) survey.slot, sum,
 		    sum == survey.fb_sum_first ? "unchanged" : "changed", alt0, alt1);
 	}
@@ -283,7 +303,7 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 {
 	uint32_t on = 1, ms = SURVEY_DEFAULT_MS;
 
-	sv_dsi_video_only();    /* (not a survey: the panel does not work without it) */
+	/* sv_dsi_video_only() is not called: clearing CMD_MODE_EN broke the DCS brightness write */
 	if (PE_parse_boot_argn("fb_survey", &on, sizeof(on)) && on == 0) {
 		return;
 	}
