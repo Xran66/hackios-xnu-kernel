@@ -75,6 +75,14 @@
 #define SV_MDSS_PHYS            0x0ae00000UL
 #define SV_MDP_PHYS             0x0ae01000UL
 
+/* APPS_SMMU: DPU reads the framebuffer through SID 0x800 -> group 2 -> bank 2. */
+#define SV_SMMU_PHYS            0x15000000UL
+#define SV_SMMU_SMR_BASE        0x0800u
+#define SV_SMMU_S2CR_BASE       0x0C00u
+#define SV_SMMU_CBAR_BASE       0x1000u
+#define SV_SMMU_GROUP           2u
+#define SV_SMMU_BANK            2u
+
 extern "C" bool annibale_rpmh_bcm_vote(const char * name, uint64_t bw_bytes_per_sec, uint32_t raw_vote);
 extern "C" void flush_dcache(vm_offset_t addr, unsigned len, int phys);
 
@@ -216,6 +224,15 @@ sv_slot(void)
 	    gdscr, ahb, mdp_cbcr, ahb1, vsync, gcc_ahb, mdss_ver);
 	IOLog("MiniIOMobileFramebuffer: survey %llu top_intr %08x underrun %u\n",
 	    (unsigned long long) survey.slot, top_intr, (top_intr & SV_UNDERRUN_BITS) != 0 ? 1u : 0u);
+	if (survey.smmu != 0 && (survey.slot == 1 || survey.slot % 20 == 0)) {
+		/* all read-only: whether the display's SID still routes to its context bank */
+		IOLog("MiniIOMobileFramebuffer: survey %llu smmu SMR2 %08x S2CR2 %08x CBAR2 %08x "
+		    "(bank %u virtual addr; want SMR valid, S2CR translate, CBAR bank 2)\n",
+		    (unsigned long long) survey.slot,
+		    sv_rd(survey.smmu, SV_SMMU_SMR_BASE + 4u * SV_SMMU_GROUP),
+		    sv_rd(survey.smmu, SV_SMMU_S2CR_BASE + 4u * SV_SMMU_GROUP),
+		    sv_rd(survey.smmu, SV_SMMU_CBAR_BASE + 4u * SV_SMMU_BANK), SV_SMMU_BANK);
+	}
 	{
 		uint32_t sum = sv_fb_sum(survey.fb, survey.fb_row_bytes, survey.fb_rows);
 		uint32_t alt0 = 0, alt1 = 0;
@@ -317,6 +334,7 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows)
 	survey.dsi1 = ml_io_map(SV_DSI1_PHYS, 0x1000);
 	survey.dispcc = ml_io_map(SV_DISPCC_PHYS, 0x10000);
 	survey.gcc = ml_io_map(SV_GCC_PHYS, 0x1000);
+	survey.smmu = ml_io_map(SV_SMMU_PHYS, 0x2000);
 	if (survey.mdp == 0) {
 		IOLog("MiniIOMobileFramebuffer: survey: cannot map the MDP; no survey\n");
 		return;
