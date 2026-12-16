@@ -53,8 +53,6 @@ micros(uint64_t absolute)
 extern "C" void annibale_tl(const char * format, ...) __printflike(1, 2);
 extern "C" int cpu_number(void);
 extern "C" void annibale_touch_display_power(bool on);  /* bsd/dev/annibale/annibale_goodix.c */
-extern "C" void clean_dcache(vm_offset_t phys, vm_offset_t end);  /* osfmk/arm64/pmap */
-extern "C" void flush_dcache(vm_offset_t phys, vm_offset_t end);
 extern "C" uint32_t annibale_frames_shown;        /* (bsd/sys/annibale_input.h) */
 
 /* IOConnectCallMethod selectors of the framebuffer user client (iOS 16.5) */
@@ -850,8 +848,7 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	 * showing the frame from before (the boot splash), however much the framebuffer holds.
 	 */
 	if (layers != 0 || cleared_black) {
-		clean_dcache((vm_offset_t) (uintptr_t) fBase,
-		    (vm_offset_t) (uintptr_t) (fBase + (size_t) fPanelHeight * fRowBytes));
+		flush_dcache((vm_offset_t) (uintptr_t) fBase, (unsigned) ((size_t) fPanelHeight * fRowBytes), 0);
 	}
 	flip_present(swap_id);
 	drawn = mach_absolute_time();

@@ -22,8 +22,6 @@
  */
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
-extern "C" void clean_dcache(vm_offset_t phys, vm_offset_t end);
-extern "C" void flush_dcache(vm_offset_t phys, vm_offset_t end);
 extern "C" boolean_t pmap_valid_address(uint64_t pa);
 extern "C" void loader_set_scanout_pa(uint64_t pa);
 extern "C" void loader_set_scanout_mode(uint64_t pa, uint32_t width, uint32_t height, uint32_t stride, uint32_t format);
@@ -535,7 +533,7 @@ flip_present(uint32_t swap)
 		if (y1 > y0) {
 			uint64_t at = flip.pa[0] + (uint64_t) y0 * flip.bytes / flip.rows;
 
-			clean_dcache(at, flip.pa[0] + (uint64_t) y1 * flip.bytes / flip.rows);
+			flush_dcache(at, (unsigned)(flip.pa[0] + (uint64_t) y1 * flip.bytes / flip.rows - at), 0);
 		}
 	}
 	if (flip.single_buffer) {
