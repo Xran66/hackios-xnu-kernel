@@ -451,6 +451,11 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows, uint64_t fbP
 	}
 	survey.fbPhys = fbPhys;
 	survey.alt = ml_io_map(0xfd400000ULL, 0x8000);
+	/* fb_row_bytes/fb_rows must be set BEFORE solidMap maps that many bytes: on the first
+	 * call they are still 0 and ml_io_map_wcomb(pa, 0) reaches kmem_alloc(size 0) -> panic
+	 * ("kmem ... invalid size 0 @vm_kern.c"). */
+	survey.fb_row_bytes = row_bytes;
+	survey.fb_rows = rows;
 	/* persistent UNCACHED mapping of the physical framebuffer: what physpaint used to make red show */
 	{
 		survey.solidMap = ml_io_map_wcomb((vm_offset_t) survey.fbPhys,
@@ -464,8 +469,6 @@ survey_start(const uint8_t * fb, uint32_t row_bytes, uint32_t rows, uint64_t fbP
 	survey.frame_first = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_FRAME_COUNT);
 	survey.line_first = sv_rd(survey.mdp, SV_INTF1 + SV_INTF_LINE_COUNT);
 	survey.fb = fb;
-	survey.fb_row_bytes = row_bytes;
-	survey.fb_rows = rows;
 	survey.fb_sum_first = sv_fb_sum(fb, row_bytes, rows);
 	survey.call = thread_call_allocate(sv_run, NULL);
 	if (survey.call == NULL) {
