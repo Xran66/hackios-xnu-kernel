@@ -775,6 +775,11 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 				memcpy(src, swap + SWAP_SOURCE(0), sizeof(src));
 				memcpy(dst, swap + SWAP_DEST(0), sizeof(dst));
 				IOLockLock(fLock);
+				/* drawLayer() consults these; show() normally sets them, which we bypass here.
+				 * Force the plain CPU path: no DPU scaling, no island, no dirty-row tracking
+				 * (fRowChanged == NULL makes drawRows() redraw every row). */
+				fSingleLayer = false;
+				fRowChanged = NULL;
 				drawLayer(s0, src, dst, NULL);
 				fb_clean_to_poc(fBase, (size_t) fPanelHeight * fRowBytes);
 				IOLockUnlock(fLock);
