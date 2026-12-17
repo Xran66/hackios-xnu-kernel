@@ -476,13 +476,17 @@ flip_start(uint64_t fb, uint8_t * fbBase, uint32_t bytes, uint32_t rows)
 	}
 	flip.pa[0] = fb;
 	flip.pa[1] = b;
-	/* A is mapped write-combine too: the boot framebuffer's physical address is not a virtual
-	 * one this kernel may write through (the loader ran identity-mapped; XNU does not), and a
-	 * write through the wrong mapping leaves the display reading the frame from before. */
-	flip.va[0] = (uint8_t *) ml_io_map_wcomb((vm_offset_t) fb, slot_bytes);
-	if (flip.va[0] == NULL) {
+	/* Draw through the same mapping the driver verified reaches the physical boot framebuffer
+	 * (fbBase, IOMemoryDescriptor / device memory): the loader's straight-to-physical path.
+	 * ml_io_map_wcomb returns an alias whose writes do not reach the memory the DPU scans. */
+	if (fbBase != NULL) {
 		flip.va[0] = fbBase;
 		slot_bytes = bytes;
+	} else {
+		flip.va[0] = (uint8_t *) ml_io_map_wcomb((vm_offset_t) fb, slot_bytes);
+		if (flip.va[0] == NULL) {
+			return;
+		}
 	}
 	flip.va[1] = flip.single_buffer ? flip.va[0] : (uint8_t *) ml_io_map_wcomb((vm_offset_t) b, slot_bytes);
 	flip.bytes = bytes;

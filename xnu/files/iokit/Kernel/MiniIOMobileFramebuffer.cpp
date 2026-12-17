@@ -545,12 +545,32 @@ IOMobileFramebuffer::start(IOService * provider)
 		IOLog("MiniIOMobileFramebuffer: framebuffer via mapDeviceMemoryWithIndex: pa %#llx -> %p len %llu\n",
 		    (uint64_t) fBootMap->getPhysicalAddress(), fBase, (uint64_t) fBootMap->getLength());
 	} else {
+		/* The loader writes the boot framebuffer by CPU straight to its physical address
+		 * (SCREEN.base = 0xfc800000, identity-mapped, then dc cvac), and the panel shows it.
+		 * Reproduce that with a mapping that reaches the physical framebuffer: the ml_io_map*
+		 * aliases (wcom / cached) proved not to (fb_physpaint / physview diagnostics: writes
+		 * through them never showed in the physical view the DPU reads). Use an
+		 * IOMemoryDescriptor over the exact physical range with an inhibit-cache map. */
 		IOLog("MiniIOMobileFramebuffer: mapDeviceMemoryWithIndex unusable (map %p pa %#llx want %#llx); "
-		    "fallback ml_io_map_wcomb\n", fBootMap,
+		    "fallback IOMemoryDescriptor on the physical framebuffer\n", fBootMap,
 		    fBootMap ? (uint64_t) fBootMap->getPhysicalAddress() : 0, (uint64_t) vinfo.v_physaddr);
-		fBase = (uint8_t *) ml_io_map_wcomb((vm_offset_t) vinfo.v_physaddr,
-		    (vm_size_t) (vinfo.v_rowbytes * vinfo.v_height));
-		if (fBase == NULL) { fBase = (uint8_t *) vinfo.v_baseaddr; }
+		if (fBootMap != NULL) { fBootMap->release(); fBootMap = NULL; }
+		IOMemoryDescriptor * fbp = IOMemoryDescriptor::withPhysicalAddress(
+		    (IOPhysicalAddress) vinfo.v_physaddr,
+		    (IOByteCount) (vinfo.v_rowbytes * vinfo.v_height), kIODirectionInOut);
+		IOMemoryMap * fbm = fbp ? fbp->map(kIOMapAnywhere | kIOMapInhibitCache) : NULL;
+		if (fbm != NULL && fbm->getVirtualAddress() != 0) {
+			fBootMap = fbm;                 /* owned for the life of this service */
+			fBase = (uint8_t *) fbm->getVirtualAddress();
+			IOLog("MiniIOMobileFramebuffer: framebuffer via IOMemoryDescriptor: pa %#llx -> %p len %llu\n",
+			    (uint64_t) vinfo.v_physaddr, fBase, (uint64_t) fbm->getLength());
+		} else {
+			if (fbm) { fbm->release(); }
+			IOLog("MiniIOMobileFramebuffer: IOMemoryDescriptor map failed; using text-console base %p\n",
+			    (void *) vinfo.v_baseaddr);
+			fBase = (uint8_t *) vinfo.v_baseaddr;
+		}
+		if (fbp) { fbp->release(); }
 	}
 	if (fBase != NULL) {
 		IOLog("MiniIOMobileFramebuffer: framebuffer mapped from physical %#llx -> %p "
