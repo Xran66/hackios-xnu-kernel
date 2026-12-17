@@ -761,8 +761,10 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	 * is the proven CPU pixel-pusher and fBase is untouched (whatever start chose).
 	 */
 	{
-		static TUNABLE(uint32_t, gSync, "fb_sync", 0);
-		if (gSync != 0) {
+		uint32_t sync = 0;
+
+		PE_parse_boot_argn("fb_sync", &sync, sizeof(sync));
+		if (sync != 0) {
 			uint32_t sid0 = swapWord(swap, SWAP_SURFACE(0));
 			MiniIOSurface * s0 = sid0 != 0 ? MiniIOSurfaceCopy(sid0) : NULL;
 
