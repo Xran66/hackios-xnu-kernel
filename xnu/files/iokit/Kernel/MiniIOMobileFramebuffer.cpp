@@ -537,14 +537,12 @@ IOMobileFramebuffer::start(IOService * provider)
 	 * we verify against the boot framebuffer. */
 	/* The loader writes the boot framebuffer by CPU straight to its physical address
 	 * (SCREEN.base = 0xfc800000, identity-mapped, then dc cvac), and the panel shows it.
-	 * Reproduce that mapping here instead of a virtual alias the DPU never reads.
-	 * Priority: (1) provider device-memory map whose physical address we verify,
-	 *           (2) IOMemoryDescriptor over the exact physical framebuffer, inhibit-cache
-	 *               -- the same mapping fb_physpaint proved reaches the panel,
-	 *           (3) the text console's own base (the kernel's early boot console is
-	 *               visible on the panel, so that mapping works too).
-	 * ml_io_map_wcomb is deliberately NOT used: its alias writes do not reach the
-	 * memory the DPU scans on this SoC. */
+	 * Reproduce that with ml_io_map (a real cached mapping of the physical address --
+	 * the very mapping used below to read the physical view back), NOT ml_io_map_wcomb:
+	 * on this SoC the write-combine alias's writes never reach the memory the DPU scans.
+	 * show() already cleans fBase to the point of coherency after drawing, which is
+	 * exactly what a cached mapping needs (and what the loader does with dc cvac).
+	 * provider device-memory mapping is tried first when it verifies to the right pa. */
 	fBootMap = provider->mapDeviceMemoryWithIndex(0, kIOMapWriteCombineCache);
 	if (fBootMap == NULL) {
 		fBootMap = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
@@ -556,25 +554,13 @@ IOMobileFramebuffer::start(IOService * provider)
 		    (uint64_t) fBootMap->getPhysicalAddress(), fBase, (uint64_t) fBootMap->getLength());
 	} else {
 		IOLog("MiniIOMobileFramebuffer: mapDeviceMemoryWithIndex unusable (map %p pa %#llx want %#llx); "
-		    "fallback IOMemoryDescriptor on the physical framebuffer\n", fBootMap,
+		    "fallback ml_io_map (cached, of the physical framebuffer)\n", fBootMap,
 		    fBootMap ? (uint64_t) fBootMap->getPhysicalAddress() : 0, (uint64_t) vinfo.v_physaddr);
 		if (fBootMap != NULL) { fBootMap->release(); fBootMap = NULL; }
-		IOMemoryDescriptor * fbp = IOMemoryDescriptor::withPhysicalAddress(
-		    (IOPhysicalAddress) vinfo.v_physaddr,
-		    (IOByteCount) (vinfo.v_rowbytes * vinfo.v_height), kIODirectionInOut);
-		IOMemoryMap * fbm = fbp ? fbp->map(kIOMapAnywhere | kIOMapInhibitCache) : NULL;
-		if (fbm != NULL && fbm->getVirtualAddress() != 0) {
-			fBootMap = fbm;                 /* owned for the life of this service */
-			fBase = (uint8_t *) fbm->getVirtualAddress();
-			IOLog("MiniIOMobileFramebuffer: framebuffer via IOMemoryDescriptor: pa %#llx -> %p len %llu\n",
-			    (uint64_t) vinfo.v_physaddr, fBase, (uint64_t) fbm->getLength());
-		} else {
-			if (fbm) { fbm->release(); }
-			/* The kernel's early text console is demonstrably visible on the panel. */
-			fBase = (uint8_t *) vinfo.v_baseaddr;
-			IOLog("MiniIOMobileFramebuffer: descriptor map failed; using text-console base %p\n", fBase);
-		}
-		if (fbp) { fbp->release(); }
+		fBase = (uint8_t *) ml_io_map((vm_offset_t) vinfo.v_physaddr,
+		    (vm_size_t) (vinfo.v_rowbytes * vinfo.v_height));
+		IOLog("MiniIOMobileFramebuffer: framebuffer via ml_io_map: pa %#llx -> %p\n",
+		    (uint64_t) vinfo.v_physaddr, fBase);
 	}
 	if (fBase != NULL) {
 		IOLog("MiniIOMobileFramebuffer: framebuffer mapped from physical %#llx -> %p "
