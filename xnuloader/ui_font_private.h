@@ -796,15 +796,17 @@ int loader_dbg;   /* boot-arg loader_dbg=1: boot-console watchdog tracing */
 static int
 ui_boot_watch_due(uint64_t now, uint64_t freq, uint32_t *prev_len)
 {
-	if (loader_dbg) {
+	{
 		static uint32_t dbg_prevkey;
+		static uint32_t dbg_count;
 		uint32_t dbg_key = ((uint32_t) UI_BOOT.active << 24) | ((uint32_t) UI_BOOT.done << 16) |
 		    ((uint32_t) UI_BOOT.pct << 8) | (uint32_t) (UI_BOOT.done || !UI_BOOT.active);
-		if (dbg_key != dbg_prevkey) {
+		if ((dbg_key != dbg_prevkey || dbg_count < 3) && dbg_count < 60) {
 			dbg_prevkey = dbg_key;
-			print("[duedbg] active=%d done=%d base=%x pct=%d lastlen=%d\n",
-			    (uint64_t) UI_BOOT.active, (uint64_t) UI_BOOT.done, (uint64_t) SCREEN.base,
-			    (uint64_t) UI_BOOT.pct, (uint64_t) UI_BOOT.last_len);
+			dbg_count++;
+			print("[duedbg] n=%d active=%d done=%d base=%x pct=%d lastlen=%d\n",
+			    (uint64_t) dbg_count, (uint64_t) UI_BOOT.active, (uint64_t) UI_BOOT.done,
+			    (uint64_t) SCREEN.base, (uint64_t) UI_BOOT.pct, (uint64_t) UI_BOOT.last_len);
 		}
 	}
 	if (!UI_BOOT.active || UI_BOOT.done || SCREEN.base == 0) {
