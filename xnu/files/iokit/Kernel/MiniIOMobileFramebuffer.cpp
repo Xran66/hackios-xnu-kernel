@@ -535,14 +535,6 @@ IOMobileFramebuffer::start(IOService * provider)
 	 * ml_io_map_wcomb returned a virtual alias whose writes never reached the physical
 	 * framebuffer the DPU scans. mapDeviceMemoryWithIndex gives a mapping whose physical address
 	 * we verify against the boot framebuffer. */
-	/* The loader writes the boot framebuffer by CPU straight to its physical address
-	 * (SCREEN.base = 0xfc800000, identity-mapped, then dc cvac), and the panel shows it.
-	 * Reproduce that with ml_io_map (a real cached mapping of the physical address --
-	 * the very mapping used below to read the physical view back), NOT ml_io_map_wcomb:
-	 * on this SoC the write-combine alias's writes never reach the memory the DPU scans.
-	 * show() already cleans fBase to the point of coherency after drawing, which is
-	 * exactly what a cached mapping needs (and what the loader does with dc cvac).
-	 * provider device-memory mapping is tried first when it verifies to the right pa. */
 	fBootMap = provider->mapDeviceMemoryWithIndex(0, kIOMapWriteCombineCache);
 	if (fBootMap == NULL) {
 		fBootMap = provider->mapDeviceMemoryWithIndex(0, kIOMapInhibitCache);
@@ -554,13 +546,11 @@ IOMobileFramebuffer::start(IOService * provider)
 		    (uint64_t) fBootMap->getPhysicalAddress(), fBase, (uint64_t) fBootMap->getLength());
 	} else {
 		IOLog("MiniIOMobileFramebuffer: mapDeviceMemoryWithIndex unusable (map %p pa %#llx want %#llx); "
-		    "fallback ml_io_map (cached, of the physical framebuffer)\n", fBootMap,
+		    "fallback ml_io_map_wcomb\n", fBootMap,
 		    fBootMap ? (uint64_t) fBootMap->getPhysicalAddress() : 0, (uint64_t) vinfo.v_physaddr);
-		if (fBootMap != NULL) { fBootMap->release(); fBootMap = NULL; }
-		fBase = (uint8_t *) ml_io_map((vm_offset_t) vinfo.v_physaddr,
+		fBase = (uint8_t *) ml_io_map_wcomb((vm_offset_t) vinfo.v_physaddr,
 		    (vm_size_t) (vinfo.v_rowbytes * vinfo.v_height));
-		IOLog("MiniIOMobileFramebuffer: framebuffer via ml_io_map: pa %#llx -> %p\n",
-		    (uint64_t) vinfo.v_physaddr, fBase);
+		if (fBase == NULL) { fBase = (uint8_t *) vinfo.v_baseaddr; }
 	}
 	if (fBase != NULL) {
 		IOLog("MiniIOMobileFramebuffer: framebuffer mapped from physical %#llx -> %p "
@@ -759,6 +749,47 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 	AbsoluteTime deadline;
 
 	uint64_t now = mach_absolute_time(), period, pause;
+
+	/*
+	 * Minimal synchronous renderer (boot-arg fb_sync=1).
+	 * The loader puts pixels on the panel by writing the physical framebuffer
+	 * directly; no queue, flip engine or presenter thread is needed for that.
+	 * Do the same for a WindowServer swap on the submitting thread: wait briefly
+	 * for the GPU, push surface pixels into fBase, clean the frame to PoC so the
+	 * DPU reads fresh pixels, and return. Every SwapEnd is fully on the panel
+	 * before it returns; no swap can be dropped by a one-slot queue. drawLayer()
+	 * is the proven CPU pixel-pusher and fBase is untouched (whatever start chose).
+	 */
+	{
+		static TUNABLE(uint32_t, gSync, "fb_sync", 0);
+		if (gSync != 0) {
+			uint32_t sid0 = swapWord(swap, SWAP_SURFACE(0));
+			MiniIOSurface * s0 = sid0 != 0 ? MiniIOSurfaceCopy(sid0) : NULL;
+
+			if (s0 != NULL) {
+				if (s0->drawn != 0) {
+					MiniIOSurfaceDrawn(s0, SWAP_GPU_MS);   /* best effort: draw even on timeout */
+				}
+				int32_t src[4], dst[4];
+
+				memcpy(src, swap + SWAP_SOURCE(0), sizeof(src));
+				memcpy(dst, swap + SWAP_DEST(0), sizeof(dst));
+				IOLockLock(fLock);
+				drawLayer(s0, src, dst, NULL);
+				fb_clean_to_poc(fBase, (size_t) fPanelHeight * fRowBytes);
+				IOLockUnlock(fLock);
+				MiniIOSurfaceDrop(s0);
+			} else {
+				IOLockLock(fLock);
+				for (uint32_t y = 0; y < fPanelHeight; y++) {
+					bzero(fBase + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4u);
+				}
+				fb_clean_to_poc(fBase, (size_t) fPanelHeight * fRowBytes);
+				IOLockUnlock(fLock);
+			}
+			return;
+		}
+	}
 
 	/* (a frame that is late on the panel was late here already, or it was not: for telling whose it is) */
 	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz() * 5 / 4, &period);
